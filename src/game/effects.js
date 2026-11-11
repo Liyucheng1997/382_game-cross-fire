@@ -13,11 +13,14 @@ void main(){
   gl_Position = projectionMatrix * mv;
 }`;
 const PARTICLE_FS = `
-uniform sampler2D map; varying float vAlpha; varying vec3 vColor;
+uniform sampler2D map; uniform float boost; varying float vAlpha; varying vec3 vColor;
 void main(){
   vec4 t = texture2D(map, gl_PointCoord);
-  gl_FragColor = vec4(vColor * t.rgb, t.a * vAlpha);
+  // authored colours are sRGB; the scene is linear HDR, so decode and let hot (additive) particles exceed 1 for bloom
+  gl_FragColor = vec4(pow(vColor * t.rgb, vec3(2.2)) * boost, t.a * vAlpha);
   if (gl_FragColor.a < 0.01) discard;
+  #include <tonemapping_fragment>
+  #include <colorspace_fragment>
 }`;
 
 class ParticleSystem {
@@ -42,7 +45,7 @@ class ParticleSystem {
     g.setAttribute('size', new THREE.BufferAttribute(this.size, 1).setUsage(THREE.DynamicDrawUsage));
     g.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1e5);
     this.mat = new THREE.ShaderMaterial({
-      uniforms: { map: { value: T.softDot() }, scale: { value: 600 } },
+      uniforms: { map: { value: T.softDot() }, scale: { value: 600 }, boost: { value: additive ? 3.0 : 1.0 } },
       vertexShader: PARTICLE_VS, fragmentShader: PARTICLE_FS, transparent: true, depthWrite: false,
       blending: additive ? THREE.AdditiveBlending : THREE.NormalBlending,
     });
@@ -84,6 +87,7 @@ export class Effects {
     const trGeo = new THREE.CylinderGeometry(0.006, 0.006, 1, 4, 1, true);
     trGeo.rotateX(Math.PI / 2); trGeo.translate(0, 0, -0.5);
     this.trMat = new THREE.MeshBasicMaterial({ color: 0xffe9a0, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false });
+    this.trMat.color.multiplyScalar(2.5);   // HDR: hot enough to bloom
     for (let i = 0; i < 40; i++) {
       const m = new THREE.Mesh(trGeo, this.trMat); m.visible = false; m.frustumCulled = false;
       scene.add(m); this.tracers.push({ mesh: m, life: 0, from: new THREE.Vector3(), dir: new THREE.Vector3(), len: 0, travelled: 0 });
@@ -102,6 +106,7 @@ export class Effects {
     this.clouds = [];
     // muzzle flash sprites (world)
     const fm = new THREE.SpriteMaterial({ map: T.muzzleFlash(), blending: THREE.AdditiveBlending, depthWrite: false, transparent: true, color: 0xffd090 });
+    fm.color.multiplyScalar(3);
     this.flashes = [];
     for (let i = 0; i < 16; i++) { const s = new THREE.Sprite(fm); s.visible = false; scene.add(s); this.flashes.push({ s, life: 0 }); }
     this.flI = 0;

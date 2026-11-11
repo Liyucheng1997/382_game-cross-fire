@@ -90,6 +90,6 @@ renderer.setAnimationLoop(() => {
   const dt = Math.min(clock.getDelta(), 0.05), t = clock.elapsedTime;
   for (const u of updaters) u(dt, t);
   controls.update();
-  renderer.render(scene, camera);
+  renderer.post.render(scene, camera);
 });
 main().catch(e => { info.textContent = 'ERROR: ' + e.stack; console.error(e); });

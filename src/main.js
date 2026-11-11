@@ -43,6 +43,8 @@ class App {
     const q = this.profile.settings.quality;
     this.renderer.setPixelRatio(q === 'low' ? 0.75 : q === 'medium' ? 1 : Math.min(devicePixelRatio, 1.5));
     this.renderer.shadowMap.enabled = q !== 'low';
+    // HDR post pipeline (bloom, flare, eye adaptation, grade, FXAA) is skipped on 流畅
+    this.renderer.post.enabled = q !== 'low';
     this.renderer.setSize(innerWidth, innerHeight);
   }
 

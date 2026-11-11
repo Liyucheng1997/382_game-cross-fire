@@ -101,6 +101,8 @@ export class Lobby3D {
         this.soldier.update(dt, { speed: 0, moveX: 0, moveZ: 0, crouch: false, airborne: false, pitch: Math.sin(this.t * 0.7) * 0.05, firing: false, reloading: false, alive: true });
       }
     }
-    this.renderer.render(this.scene, cam);
+    const post = this.renderer.post;
+    post.autoExposure = false; post.lowHealth = 0;
+    post.render(this.scene, cam);
   }
 }

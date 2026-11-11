@@ -563,15 +563,10 @@ export class Game {
       this.view.update(this.lastDt || 0, p, this.input.mouse.dx, this.input.mouse.dy, cam);
       this.hud.update(this);
     }
-    const r = this.renderer;
-    r.autoClear = true;
-    r.render(this.scene, cam);
-    if (p && p.alive && this.view.root.visible) {
-      r.autoClear = false;
-      r.clearDepth();
-      r.render(this.view.scene, this.view.camera);
-      r.autoClear = true;
-    }
+    const post = this.renderer.post;
+    post.autoExposure = true;
+    post.lowHealth = p && p.alive && !p.isZombie ? THREE.MathUtils.clamp(1 - p.hp / (p.maxHp * 0.35), 0, 1) : 0;
+    post.render(this.scene, cam, p && p.alive && this.view.root.visible ? this.view : null);
   }
 
   endMatch(result) {

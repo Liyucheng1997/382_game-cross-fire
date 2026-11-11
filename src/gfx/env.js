@@ -1,64 +1,47 @@
 // Sky, sun, hemisphere light, fog and PMREM environment for reflections.
 import * as THREE from 'three';
-import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { createSky } from './sky.js';
+import { installSoftShadows, fitSunShadow } from './shadows.js';
+import { PostFX } from './post.js';
 
+// sky: zenith / cloud colours are linear HDR; horizon = fog colour so distant geometry melts into the sky.
 export const ENV_PRESETS = {
-  day: { sunDir: [0.45, 0.8, 0.35], sunColor: 0xfff1dc, sunIntensity: 3.2, hemiSky: 0xbcd6ff, hemiGround: 0x6b5d48, hemiIntensity: 1.1, fogColor: 0xb9cde0, fogDensity: 0.0045, turbidity: 6, rayleigh: 1.6, exposure: 0.85 },
-  dusk: { sunDir: [-0.7, 0.18, 0.4], sunColor: 0xffb070, sunIntensity: 2.8, hemiSky: 0x8a90b8, hemiGround: 0x4a3a30, hemiIntensity: 0.9, fogColor: 0xc89a78, fogDensity: 0.005, turbidity: 10, rayleigh: 3, exposure: 0.75 },
-  desert: { sunDir: [0.3, 0.75, -0.5], sunColor: 0xffe6c0, sunIntensity: 3.6, hemiSky: 0xcfe0f5, hemiGround: 0x9a7a50, hemiIntensity: 1.2, fogColor: 0xe0d2b8, fogDensity: 0.004, turbidity: 8, rayleigh: 1.2, exposure: 0.8 },
-  night: { sunDir: [0.3, 0.6, -0.4], sunColor: 0x8fa8ff, sunIntensity: 0.55, hemiSky: 0x2a3550, hemiGround: 0x15120f, hemiIntensity: 0.55, fogColor: 0x0d1118, fogDensity: 0.022, turbidity: 2, rayleigh: 0.2, exposure: 1.1, night: true },
+  day: { sunDir: [0.45, 0.8, 0.35], sunColor: 0xfff1dc, sunIntensity: 3.2, hemiSky: 0xbcd6ff, hemiGround: 0x6b5d48, hemiIntensity: 1.1, fogColor: 0xb9cde0, fogDensity: 0.0045, exposure: 0.85,
+    sky: { zenith: [0.10, 0.27, 0.66], cover: 0.46, cloudLit: [1.25, 1.22, 1.16], cloudDark: [0.42, 0.48, 0.58], glow: 0.15, sunScale: 1.0, disk: 90, diskCos: 0.99993 } },
+  dusk: { sunDir: [-0.7, 0.18, 0.4], sunColor: 0xffb070, sunIntensity: 2.8, hemiSky: 0x8a90b8, hemiGround: 0x4a3a30, hemiIntensity: 0.9, fogColor: 0xc89a78, fogDensity: 0.005, exposure: 0.75,
+    sky: { zenith: [0.09, 0.13, 0.32], cover: 0.56, cloudLit: [0.95, 0.52, 0.30], cloudDark: [0.13, 0.12, 0.18], glow: 1.6, sunScale: 1.3, disk: 70, diskCos: 0.99993 } },
+  desert: { sunDir: [0.3, 0.75, -0.5], sunColor: 0xffe6c0, sunIntensity: 3.6, hemiSky: 0xcfe0f5, hemiGround: 0x9a7a50, hemiIntensity: 1.2, fogColor: 0xe0d2b8, fogDensity: 0.004, exposure: 0.8,
+    sky: { zenith: [0.13, 0.32, 0.70], cover: 0.27, cloudLit: [1.3, 1.24, 1.12], cloudDark: [0.55, 0.55, 0.58], glow: 0.25, sunScale: 1.0, disk: 90, diskCos: 0.99993 } },
+  night: { sunDir: [0.3, 0.6, -0.4], sunColor: 0x8fa8ff, sunIntensity: 0.55, hemiSky: 0x2a3550, hemiGround: 0x15120f, hemiIntensity: 0.55, fogColor: 0x0d1118, fogDensity: 0.022, exposure: 1.1, night: true,
+    sky: { zenith: [0.004, 0.007, 0.018], cover: 0.42, cloudLit: [0.05, 0.06, 0.09], cloudDark: [0.008, 0.01, 0.016], glow: 0.0, sunScale: 0.5, disk: 9, diskCos: 0.9995, groundScale: 0.2 } },
 };
 
 export function setupEnvironment(scene, renderer, presetName = 'day', overrides = {}, bounds = 80) {
-  const p = { ...ENV_PRESETS[presetName] || ENV_PRESETS.day, ...overrides };
+  const base = ENV_PRESETS[presetName] || ENV_PRESETS.day;
+  const p = { ...base, ...overrides, sky: { ...base.sky, ...(overrides.sky || {}) } };
   const objs = [];
   renderer.toneMappingExposure = p.exposure;
 
   const sunDir = new THREE.Vector3(...p.sunDir).normalize();
-  // Sky dome
-  const sky = new Sky();
-  sky.scale.setScalar(4000);
-  const u = sky.material.uniforms;
-  u.turbidity.value = p.turbidity; u.rayleigh.value = p.rayleigh;
-  u.mieCoefficient.value = 0.005; u.mieDirectionalG.value = 0.8;
-  u.sunPosition.value.copy(sunDir);
-  if (p.night) {
-    // a dark sky with stars instead of the scattering dome
-    scene.background = new THREE.Color(0x05070c);
-    const starGeo = new THREE.BufferGeometry();
-    const pts = [];
-    for (let i = 0; i < 1500; i++) {
-      const v = new THREE.Vector3().randomDirection(); if (v.y < 0.05) v.y = Math.abs(v.y) + 0.05;
-      pts.push(...v.multiplyScalar(1800).toArray());
-    }
-    starGeo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
-    const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xffffff, size: 2, sizeAttenuation: false, fog: false }));
-    scene.add(stars); objs.push(stars);
-    const moon = new THREE.Mesh(new THREE.SphereGeometry(40, 24, 16), new THREE.MeshBasicMaterial({ color: 0xdfe6ff, fog: false }));
-    moon.position.copy(sunDir).multiplyScalar(1500);
-    scene.add(moon); objs.push(moon);
-  } else {
-    scene.add(sky); objs.push(sky);
-  }
+  // Sky dome (procedural clouds; stars + moon at night)
+  const sky = createSky(p, sunDir);
+  scene.add(sky); objs.push(sky);
+  scene.background = null;
 
-  // Environment map for PBR reflections: sky for outdoor, room env blended for night
+  // Environment map for PBR reflections / ambient: the same sky without the sun disk; a soft room env at night
   const pmrem = new THREE.PMREMGenerator(renderer);
   let envRT;
   if (p.night) {
-    const room = new RoomEnvironment();
-    envRT = pmrem.fromScene(room, 0.04);
+    envRT = pmrem.fromScene(new RoomEnvironment(), 0.04);
     scene.environmentIntensity = 0.15;
   } else {
     const envScene = new THREE.Scene();
-    const sky2 = new Sky(); sky2.scale.setScalar(1000);
-    Object.assign(sky2.material.uniforms.sunPosition.value, sunDir);
-    sky2.material.uniforms.turbidity.value = p.turbidity; sky2.material.uniforms.rayleigh.value = p.rayleigh;
+    const sky2 = createSky(p, sunDir, { env: true });
     envScene.add(sky2);
-    const ground = new THREE.Mesh(new THREE.CircleGeometry(900, 16), new THREE.MeshBasicMaterial({ color: p.hemiGround, side: THREE.DoubleSide }));
-    ground.rotation.x = -Math.PI / 2; ground.position.y = -10; envScene.add(ground);
     envRT = pmrem.fromScene(envScene, 0);
-    scene.environmentIntensity = 0.55;
+    sky2.geometry.dispose(); sky2.material.dispose();
+    scene.environmentIntensity = 0.6;
   }
   scene.environment = envRT.texture;
   pmrem.dispose();
@@ -67,22 +50,27 @@ export function setupEnvironment(scene, renderer, presetName = 'day', overrides 
   scene.add(hemi); objs.push(hemi);
 
   const sun = new THREE.DirectionalLight(p.sunColor, p.sunIntensity);
-  sun.position.copy(sunDir).multiplyScalar(120);
   sun.castShadow = true;
   sun.shadow.mapSize.set(4096, 4096);
-  const sc = sun.shadow.camera;
-  sc.left = -bounds; sc.right = bounds; sc.top = bounds; sc.bottom = -bounds;
-  sc.near = 1; sc.far = 400;
-  sun.shadow.bias = -0.0004;
-  sun.shadow.normalBias = 0.04;
+  fitSunShadow(sun, sunDir, bounds);
   scene.add(sun); scene.add(sun.target); objs.push(sun, sun.target);
 
   scene.fog = new THREE.FogExp2(p.fogColor, p.fogDensity);
-  if (!p.night) scene.background = null;
+
+  const post = renderer.post;
+  if (post) {
+    post.setSun(p.night ? null : sunDir, new THREE.Color(p.sunColor).multiplyScalar(p.sky.sunScale));
+    post.reset();
+  }
 
   return {
     sun, hemi, preset: p,
-    dispose() { for (const o of objs) scene.remove(o); envRT.dispose(); scene.environment = null; scene.fog = null; },
+    dispose() {
+      for (const o of objs) scene.remove(o);
+      sky.geometry.dispose(); sky.material.dispose();
+      envRT.dispose(); scene.environment = null; scene.fog = null;
+      if (post) post.setSun(null);
+    },
   };
 }
 
@@ -94,5 +82,7 @@ export function createRenderer(canvas) {
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  installSoftShadows();
+  renderer.post = new PostFX(renderer);   // HDR pipeline; callers draw through renderer.post.render(scene, camera)
   return renderer;
 }
