@@ -12,7 +12,7 @@ const DEFAULT = {
   exp: 0,
   owned: ['ak47', 'm4a1', 'awm', 'usp', 'knife', 'he'],
   loadout: { primary: 'ak47', secondary: 'usp', melee: 'knife', grenade: 'he' },
-  settings: { sensitivity: 1.0, fov: 72, volume: 0.8, invertY: false, quality: 'high', crosshair: '#3cff3c', difficulty: 'normal' },
+  settings: { sensitivity: 1.0, fov: 72, volume: 0.8, invertY: false, quality: 'high', crosshair: '#3cff3c', difficulty: 'normal', shiftMode: 'walk', adsToggle: false, numbers: true, bob: 1 },
   stats: { kills: 0, deaths: 0, headshots: 0, matches: 0, wins: 0, chests: 0 },
 };
 

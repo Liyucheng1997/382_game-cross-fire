@@ -1,9 +1,8 @@
 // Thrown grenades with bouncing physics.
 import * as THREE from 'three';
-import { Audio } from '../audio.js';
+import { Audio } from '../audio/index.js';
 
 const _d = new THREE.Vector3();
-const _p = new THREE.Vector3();
 
 export class Grenade {
   constructor(game, type, pos, vel, owner) {
@@ -47,22 +46,7 @@ export class Grenade {
     this.game.scene.remove(this.mesh);
     const g = this.game, p = this.pos;
     if (this.type === 'he') {
-      g.fx.explosion(p, 1);
-      Audio.play('explosion', { pos: p, volume: 1.4, ref: 8, maxDist: 250, rolloff: 0.6 });
-      const R = 7;
-      for (const a of g.actors) {
-        if (!a.alive) continue;
-        _p.set(a.pos.x, a.pos.y + a.height * 0.5, a.pos.z);
-        const d = _p.distanceTo(p);
-        if (d > R) continue;
-        if (!g.world.lineOfSight(p.clone().setY(p.y + 0.2), _p)) continue;
-        if (a !== this.owner && !g.canDamage(this.owner, a)) continue;
-        const f = 1 - d / R;
-        const dmg = 120 * f * f + 10 * f;
-        const dir = _p.clone().sub(p).normalize();
-        g.applyDamage(a, a.zombie ? dmg * 8 : dmg, this.owner, { weapon: 'he', headshot: false, dir, point: _p.clone(), knock: 40 * f, explosion: true });
-      }
-      g.shake(p, 1.2);
+      g.explode(p, { radius: 7, damage: 125, owner: this.owner, weapon: 'he' });
     } else if (this.type === 'flash') {
       g.fx.flashbang(p);
       Audio.play('flashbang', { pos: p, volume: 1.2, ref: 8, maxDist: 120 });
@@ -74,6 +58,7 @@ export class Grenade {
         const look = a.aimDir(new THREE.Vector3()).dot(_d.copy(p).sub(eye).normalize());
         const amount = (1 - d / 25) * (look > 0.3 ? 1 : look > -0.3 ? 0.5 : 0.2);
         a.flashT = Math.max(a.flashT, amount * 4.5);
+        if (a.isPlayer && amount > 0.15) Audio.concuss(Math.min(0.95, amount * 1.2), 3);
       }
     } else if (this.type === 'smoke') {
       g.fx.smokeCloud(p, 5.5, 18);

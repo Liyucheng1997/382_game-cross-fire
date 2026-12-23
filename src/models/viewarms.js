@@ -5,35 +5,23 @@
 //   origin = web of the hand (thumb/index crotch), flat fingers along -Z, thumb along +Y, palm faces -X.
 //   Fingers curl about local Y toward -X (the palm side), so a vertical grip of ~3 cm sits at x ≈ 0, z ≈ -0.025.
 // Hand orientation comes from anchor.userData.handQ (gun anchors themselves have identity rotation).
+// Hands and sleeves are sculpted (sdf.js) and skinned to the finger joints; hard parts are modelled and merged in.
 import * as THREE from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
-import { M } from '../gfx/materials.js';
+import { Sculpt, ridge, noise3, smoothstep } from './sdf.js';
+import { MeshKit, P, cbox, softbox, turned, tube, hex } from './kit.js';
+import { surfaceMaterial } from '../gfx/surface.js';
 
 const PI = Math.PI;
 const GEO = new Map();
 const G = (k, fn) => { if (!GEO.has(k)) GEO.set(k, fn()); return GEO.get(k); };
-const MATS = new Map();
-const lm = (k, fn) => { if (!MATS.has(k)) MATS.set(k, fn()); return MATS.get(k); };
-const std = (k, o) => lm(k, () => new THREE.MeshStandardMaterial(o));
 
+// sleeve pattern/colours, glove back / palm / plates, watch or armour
 const STYLES = {
-  red: () => ({ sleeve: M.uniformRed(), cuff: std('cuffRed', { color: 0x2e2a24, roughness: 0.95 }), glove: M.gloveTan(), pad: M.glove(), strap: M.glove(), knuckle: M.polymer(), watch: true }),
-  blue: () => ({ sleeve: M.uniformBlue(), cuff: std('cuffBlue', { color: 0x1a2433, roughness: 0.95 }), glove: M.glove(), pad: M.polymer(), strap: std('strapBlue', { color: 0x223047, roughness: 0.8 }), knuckle: M.polymer(), watch: true }),
-  hero: () => ({ sleeve: M.obsidian(), cuff: M.gold(), glove: M.obsidian(), pad: M.gold(), strap: M.gold(), knuckle: M.gold(), watch: false, armour: true }),
-  zombie: () => ({ sleeve: M.rag(), cuff: M.rag(), glove: M.zombieSkin(), pad: null, strap: null, knuckle: null, watch: false, zombie: true, claw: M.bone() }),
+  red: { id: 'red', sleeve: 0x6b5a40, sleevePat: P.camo, back: 0x584631, palm: 0x32261a, plate: 0x211c17, strap: 0x2a241c, watch: true },
+  blue: { id: 'blue', sleeve: 0x3a4a5c, sleevePat: P.camo, back: 0x1f252c, palm: 0x15171a, plate: 0x0f1113, strap: 0x0f1215, watch: true },
+  hero: { id: 'hero', sleeve: 0x16161a, sleevePat: P.cloth, back: 0x1a1a1f, palm: 0x101012, plate: 0xc08f35, strap: 0x2b2620, armour: true },
+  zombie: { id: 'zombie', zombie: true, flesh: 0x6f7a5c, deep: 0x47180f, claw: 0.035 },
 };
-
-// ------------------------------------------------------------------ geometry
-const seg = (r, len) => G(`seg${r.toFixed(4)}_${len.toFixed(4)}`, () => new THREE.CapsuleGeometry(r, len, 4, 10).rotateX(PI / 2).translate(0, 0, -len / 2));
-const sphere = () => G('sph', () => new THREE.SphereGeometry(1, 16, 12));
-const clawGeo = (len, r) => G(`claw${len}${r}`, () => {
-  const g = new THREE.ConeGeometry(r, len, 8, 1);
-  g.translate(0, len / 2, 0); g.rotateX(-PI / 2 - 0.25); // hooked slightly downward
-  return g;
-});
-function mk(geo, mat, parent, x = 0, y = 0, z = 0) {
-  const m = new THREE.Mesh(geo, mat); m.position.set(x, y, z); m.castShadow = false; m.receiveShadow = false; parent.add(m); return m;
-}
 
 const FINGERS = [ // knuckle [x, y, z], segment lengths, base radius
   { p: [0.027, -0.006, -0.036], L: [0.044, 0.027, 0.022], r: 0.0094 },
@@ -52,57 +40,99 @@ const GRIPS = {
   support: { f: [[1.15, 1.05, 0.55], [1.2, 1.1, 0.6], [1.25, 1.15, 0.6], [1.3, 1.2, 0.65]], spread: [0.0, 0.04, 0.08, 0.12], thumb: { r: [-0.05, 0.5, 0.0], c: [0.1, 0.1] } },
   supportPistol: { f: [[1.0, 1.1, 0.6], [1.05, 1.15, 0.6], [1.1, 1.2, 0.6], [1.15, 1.25, 0.65]], spread: [0.0, 0.04, 0.08, 0.12], thumb: { r: [-0.2, 0.35, 0.0], c: [0.05, 0.05] } },
   grab: { f: [[0.85, 0.9, 0.45], [0.9, 0.95, 0.5], [0.95, 1.0, 0.5], [1.0, 1.05, 0.55]], spread: [-0.03, 0.02, 0.07, 0.12], thumb: { r: [-0.1, 0.9, 0.3], c: [0.3, 0.2] } },
+  pinch: { f: [[0.75, 1.0, 0.45], [0.95, 1.1, 0.5], [1.1, 1.2, 0.5], [1.2, 1.25, 0.55]], spread: [0, 0.03, 0.07, 0.12], thumb: { r: [-0.1, 0.95, 0.35], c: [0.35, 0.3] } },
   claw: { f: [[0.35, 0.45, 0.35], [0.3, 0.45, 0.35], [0.35, 0.5, 0.35], [0.4, 0.5, 0.4]], spread: [-0.12, -0.03, 0.06, 0.16], thumb: { r: [-0.2, 0.7, 0.1], c: [0.3, 0.3] } },
 };
 export const GRIP_PRESETS = Object.keys(GRIPS);
 
-// builds one hand in the canonical frame; returns { root, fingers, thumb, wrist }
-function buildHand(S, { clawLen = 0, thick = 1 } = {}) {
-  const root = new THREE.Group();
-  const glove = S.glove;
-  // palm, thenar & hypothenar pads
-  mk(G('palm', () => new RoundedBoxGeometry(0.028, 0.088, 0.09, 3, 0.011)), glove, root, 0.031, -0.04, 0.008).scale.set(thick, 1, 1);
-  const th = mk(sphere(), glove, root, 0.022, -0.012, 0.012); th.scale.set(0.017, 0.022, 0.032); th.rotation.set(0.3, 0.4, 0);
-  const hy = mk(sphere(), glove, root, 0.026, -0.068, 0.024); hy.scale.set(0.015, 0.02, 0.03);
-  // glove details: knuckle guard, back pad, wrist strap
-  if (S.knuckle) mk(G('knuckle', () => new RoundedBoxGeometry(0.01, 0.078, 0.02, 2, 0.004)), S.knuckle, root, 0.044, -0.037, -0.034);
-  if (S.pad) mk(G('backpad', () => new RoundedBoxGeometry(0.006, 0.06, 0.04, 2, 0.0025)), S.pad, root, 0.0455, -0.04, 0.0);
-  if (S.strap) mk(G('strap', () => new RoundedBoxGeometry(0.042, 0.07, 0.022, 2, 0.008)), S.strap, root, 0.029, -0.04, 0.054);
-  // wrist / glove gauntlet (oval)
-  mk(G('wristCuff', () => new THREE.CylinderGeometry(0.03, 0.028, 0.05, 20).rotateX(PI / 2).scale(0.72, 1, 1)), S.zombie ? glove : S.strap || glove, root, 0.029, -0.04, 0.075);
-  if (S.armour) mk(G('heroPlate', () => new RoundedBoxGeometry(0.008, 0.07, 0.07, 2, 0.003)), M.gold(), root, 0.047, -0.04, 0.015);
-  // fingers
-  const fingers = FINGERS.map((F, i) => {
-    const joints = [];
-    let parent = root, r = F.r * (S.zombie ? 0.85 : 1);
+// sculpt one hand in its flat bind pose
+function handGeometry(S, bones) {
+  const K = new Sculpt(bones), z = S.zombie, th = S.thick || 1;
+  K.weightFalloff = 0.0075;
+  const w = z ? 0.86 : 1;
+  K.box('hand', [0.031, -0.037, 0.004], [0.0132 * th, 0.0405, 0.043], null, { k: 0.012, r: 0.0125, tag: 'palm' });
+  K.cone('hand', [0.0305, -0.006, -0.03], [0.0285, -0.066, -0.025], 0.0122, 0.0108, { k: 0.012, tag: 'knuckle' });
+  K.ell('hand', [0.0205, -0.012, 0.014], [0.0145, 0.0205, 0.031], [0.3, 0.35, 0], { k: 0.012, tag: 'pad' });
+  K.ell('hand', [0.0235, -0.064, 0.02], [0.0125, 0.0165, 0.029], null, { k: 0.012, tag: 'pad' });
+  for (const y of [-0.031, -0.049]) K.cone('hand', [0.029, y, 0.03], [0.029, y, 0.1], 0.0205 * th, 0.0215 * th, { k: 0.02, tag: 'wrist' });
+  FINGERS.forEach((F, i) => {
+    let r = F.r * w * (z ? 1 : 1.04);
     F.L.forEach((len, k) => {
-      const j = new THREE.Group();
-      if (k === 0) j.position.set(...F.p); else j.position.set(0, 0, -F.L[k - 1]);
-      parent.add(j);
-      const L = S.zombie ? len * 1.12 : len;
-      mk(seg(r, L), glove, j);
-      if (k === 0 && S.knuckle && !S.armour) { /* knuckle guard covers it */ }
-      if (S.armour && k < 2) mk(G('hplate' + k, () => new RoundedBoxGeometry(0.012, 0.016, len * 0.7, 2, 0.002)), M.gold(), j, 0.008, 0, -len * 0.5);
-      joints.push(j);
-      parent = j; r *= 0.9;
+      const L = z ? len * 1.12 : len, b = `f${i}${k}`;
+      K.cone(b, [0, 0, 0.002], [0, 0, -L], r * (z ? 1.12 : 1.03), r * 0.94, { k: k ? 0.0035 : 0.007, tag: 'finger' });
+      if (k === 0) K.cone(b, [0.002, 0, 0.012], [0.0005, 0, -0.006], r * 1.12, r * 1.08, { k: 0.008, tag: 'knuckle' });
+      if (k === 2) K.ell(b, [-r * 0.22, 0, -L * 0.72], [r * 0.85, r * 0.94, r * 1.2], null, { k: 0.004, tag: 'tip' });
+      r *= 0.93;
     });
-    if (S.zombie && clawLen) {
-      const tip = new THREE.Group(); tip.position.set(0, 0, -F.L[2] * 1.12); joints[2].add(tip);
-      mk(clawGeo(clawLen * (i === 3 ? 0.8 : 1), 0.0055), S.claw, tip);
-    }
-    return joints;
   });
-  // thumb
-  const thumb = [];
-  {
-    const t0 = new THREE.Group(); t0.position.set(0.02, -0.002, 0.012); t0.rotation.order = 'YXZ'; root.add(t0);
-    mk(seg(0.012, 0.03), glove, t0);
-    const t1 = new THREE.Group(); t1.position.set(0, 0, -0.03); t0.add(t1); mk(seg(0.0105, 0.028), glove, t1);
-    const t2 = new THREE.Group(); t2.position.set(0, 0, -0.028); t1.add(t2); mk(seg(0.0095, 0.022), glove, t2);
-    if (S.zombie && clawLen) { const tip = new THREE.Group(); tip.position.set(0, 0, -0.022); t2.add(tip); mk(clawGeo(clawLen * 0.7, 0.005), S.claw, tip); }
-    thumb.push(t0, t1, t2);
+  const tr = [0.0128, 0.0112, 0.0104], tl = [0.03, 0.028, 0.022];
+  tr.forEach((r, k) => {
+    K.cone(`t${k}`, [0, 0, 0.004], [0, 0, -tl[k]], r * w, (tr[k + 1] || 0.0092) * w, { k: k ? 0.004 : 0.012, tag: k === 2 ? 'tip' : 'finger' });
+  });
+  const joints = bones.filter((b) => b.name !== 'hand').map((b) => new THREE.Vector3().setFromMatrixPosition(b.matrix));
+  K.displace = z
+    ? (x, y, q) => -0.0016 * ridge(x * 70, y * 70, q * 22) + 0.0009 * noise3(x * 190, y * 190, q * 190)
+    : (x, y, q, i) => {
+      let near = 0;
+      for (const j of joints) near = Math.max(near, Math.exp(-((x - j.x) ** 2 + (y - j.y) ** 2 + (q - j.z) ** 2) / 1.1e-4));
+      const t = K.prims[i].tag, soft = t === 'wrist' ? 1.8 : 1;
+      return -0.00125 * soft * ridge(x * 46, y * 46, q * 120) * (0.35 + near);
+    };
+  const back = hex(S.back || 0), palm = hex(S.palm || 0), fl = hex(S.flesh || 0), dp = hex(S.deep || 0);
+  const raw = K.mesh(0.00215, (c) => {
+    if (z) {
+      const tip = c.tag === 'tip' ? 0.8 : 0, m = Math.min(1, tip + smoothstep(0.58, 0.7, noise3(c.x * 45, c.y * 45, c.z * 45)));
+      c.color = fl.map((f, n) => f + (dp[n] - f) * m); c.rough = 0.6; c.pattern = P.flesh; return;
+    }
+    // reinforced leather on the palm side and fingertips, woven fabric on the back
+    const leather = c.nx < -0.15 || c.tag === 'pad' || c.tag === 'tip';
+    c.color = leather ? palm : back; c.rough = leather ? 0.66 : 0.9; c.pattern = leather ? P.leather : P.cloth;
+    if (Math.abs(c.nx + 0.15) < 0.09) { c.color = palm.map((v) => v * 0.55); c.edge = 0; }        // seam
+    if (c.tag === 'knuckle' && !leather) c.edge = 0.3;
+  });
+  const kit = new MeshKit().addSculpt(raw);
+  const at = (bone) => ({ base: bones.find((b) => b.name === bone).matrix, bone: bones.findIndex((b) => b.name === bone) });
+  if (z) {
+    const claw = (bone, L, len, r) => kit.add(tube([[0, 0, -L + 0.004], [-0.001, 0, -L - len * 0.5], [-len * 0.32, 0, -L - len]], (t) => r * (1 - t) ** 0.75 + 0.0004, { seg: 10, sides: 8 }), { ...at(bone), color: 0x1f1913, rough: 0.35, edge: 0.4 });
+    FINGERS.forEach((F, i) => claw(`f${i}2`, F.L[2] * 1.12, S.claw * (i === 3 ? 0.8 : 1), 0.0062));
+    claw('t2', 0.022, S.claw * 0.7, 0.0058);
+  } else {
+    const plate = S.armour ? { color: S.plate, rough: 0.28, metal: 1, pattern: P.metal } : { color: S.plate, rough: 0.55, pattern: P.polymer };
+    // moulded knuckle guard with four ridges, finger plates, wrist strap
+    kit.add(softbox(0.009, 0.072, 0.02, 0.004, { seg: 5, puff: 0.0015 }), { ...at('hand'), ...plate, pos: [0.0425, -0.036, -0.026], rot: [0, 0.12, 0.03] });
+    [-0.006, -0.026, -0.0465, -0.066].forEach((y, i) => {
+      kit.add(softbox(0.0085, 0.0145, 0.017, 0.0038, { seg: 5, puff: 0.0016 }), { ...at('hand'), ...plate, pos: [0.0452 - i * 0.0006, y, -0.027], rot: [0, 0.12, 0] });
+      kit.add(softbox(0.005, 0.0125, 0.021, 0.0022, { seg: 4, puff: 0.001 }), { ...at(`f${i}0`), ...plate, pos: [0.0092, 0, -0.023] });
+      if (i < 3) kit.add(softbox(0.004, 0.0105, 0.013, 0.0018, { seg: 4, puff: 0.0008 }), { ...at(`f${i}1`), ...plate, pos: [0.0084, 0, -0.0135] });
+    });
+    kit.add(turned([[0.0232, -0.011], [0.0248, -0.009], [0.0248, 0.009], [0.0232, 0.011]], 30), { ...at('hand'), color: S.strap, rough: 0.8, pattern: P.cloth, pos: [0.029, -0.04, 0.064], rot: [PI / 2, 0, 0], scale: [1.0, 1, 1.4] });
+    kit.add(cbox(0.005, 0.034, 0.017, 0.0015), { ...at('hand'), color: S.strap, rough: 0.7, pattern: P.leather, pos: [0.0535, -0.034, 0.064] });
+    if (S.armour) kit.add(softbox(0.008, 0.062, 0.05, 0.004, { seg: 5, puff: 0.003 }), { ...at('hand'), ...plate, pos: [0.047, -0.037, 0.016] });
   }
-  return { root, fingers, thumb, wrist: new THREE.Vector3(0.029, -0.04, 0.085) };
+  return kit.build({ skinned: true });
+}
+
+// builds one hand in the canonical frame; returns { root, fingers, thumb, wrist }
+function buildHand(S) {
+  const root = new THREE.Group(), names = ['hand'], bones = [root], z = S.zombie;
+  const joint = (name, parent, x, y, zz) => { const o = new THREE.Object3D(); o.name = name; o.position.set(x, y, zz); parent.add(o); names.push(name); bones.push(o); return o; };
+  const fingers = FINGERS.map((F, i) => {
+    const a = joint(`f${i}0`, root, ...F.p), b = joint(`f${i}1`, a, 0, 0, -F.L[0] * (z ? 1.12 : 1)), c = joint(`f${i}2`, b, 0, 0, -F.L[1] * (z ? 1.12 : 1));
+    return [a, b, c];
+  });
+  const t0 = joint('t0', root, 0.02, -0.002, 0.012); t0.rotation.order = 'YXZ';
+  const t1 = joint('t1', t0, 0, 0, -0.03), t2 = joint('t2', t1, 0, 0, -0.028);
+  // bind pose: flat fingers, thumb out to the side
+  fingers.forEach((f, i) => { f[0].rotation.set([0.1, 0.03, -0.04, -0.12][i], 0, 0); });
+  t0.rotation.set(0.55, 0.5, 0);
+  root.updateMatrixWorld(true);
+  const bind = names.map((name, i) => ({ name, matrix: bones[i].matrixWorld.clone() }));
+  const geo = G(`hand_${S.id}`, () => handGeometry(S, bind));
+  const mesh = new THREE.SkinnedMesh(geo, surfaceMaterial('arms', { grime: 0.6 }));
+  mesh.frustumCulled = false; mesh.castShadow = mesh.receiveShadow = false;
+  root.add(mesh);
+  mesh.bind(new THREE.Skeleton(bones, bind.map((b) => b.matrix.clone().invert())), new THREE.Matrix4());
+  return { root, fingers, thumb: [t0, t1, t2], wrist: new THREE.Vector3(0.029, -0.04, 0.085) };
 }
 function poseHand(h, name) {
   const P = GRIPS[name] || GRIPS.none;
@@ -115,47 +145,62 @@ function poseHand(h, name) {
   h.thumb[2].rotation.set(0, P.thumb.c[1], 0);
 }
 
+const ORIGIN = [{ name: 'arm', matrix: new THREE.Matrix4() }];
+const armMesh = (geo) => { const m = new THREE.Mesh(geo, surfaceMaterial('arms', { grime: 0.6 })); m.frustumCulled = false; const g = new THREE.Group(); g.add(m); return g; };
+
 // forearm along local -Z from elbow (z = 0) to wrist (z = -len)
-function buildForearm(S, len, side, { zombie = false, thick = 1 } = {}) {
-  const g = new THREE.Group();
-  if (zombie) {
-    mk(G('zfa' + len + thick, () => {
-      const pts = [];
-      for (let i = 0; i <= 16; i++) { const t = i / 16; pts.push(new THREE.Vector2((0.04 - 0.014 * t + 0.003 * Math.sin(t * 19)) * thick, t * len)); }
-      return new THREE.LatheGeometry(pts, 14).rotateX(-PI / 2).scale(0.85, 1, 1);
-    }), S.glove, g);
-    // tendons / veins
-    for (const [a, r] of [[0.4, 0.006], [1.6, 0.005], [2.7, 0.0055], [4.1, 0.0045]]) {
-      const m = mk(G('tendon' + r + len, () => new THREE.CylinderGeometry(r, r * 0.7, len * 0.85, 6).rotateX(PI / 2)), S.glove, g, Math.cos(a) * 0.028 * thick, Math.sin(a) * 0.032 * thick, -len * 0.5);
-      m.rotation.z = a;
+function buildForearm(S, len, side) {
+  return armMesh(G(`fore_${S.id}_${len}_${side}`, () => {
+    const K = new Sculpt(ORIGIN), kit = new MeshKit(), th = S.thick || 1;
+    if (S.zombie) {
+      K.cone('arm', [0, 0, 0.03], [0, 0, -len * 0.45], 0.041 * th, 0.038 * th, { k: 0.02 });
+      K.cone('arm', [0, 0, -len * 0.45], [0, 0, -len - 0.01], 0.038 * th, 0.0225 * th, { k: 0.02 });
+      K.ell('arm', [0.014 * side, 0.01, -len * 0.3], [0.026 * th, 0.03 * th, 0.09], null, { k: 0.016 });
+      for (const [a, r] of [[0.5, 0.0065], [1.5, 0.005], [2.6, 0.006]]) K.cone('arm', [Math.cos(a) * 0.03 * th, Math.sin(a) * 0.03 * th, -len * 0.35], [Math.cos(a) * 0.016 * th, Math.sin(a) * 0.018 * th, -len], r, r * 0.7, { k: 0.006 });
+      K.displace = (x, y, z) => -0.0028 * ridge(x * 60, y * 60, z * 13) + 0.0016 * noise3(x * 90, y * 90, z * 90);
+      const fl = hex(S.flesh), dp = hex(S.deep);
+      kit.addSculpt(K.mesh(0.0036, (c) => { const m = smoothstep(0.56, 0.7, noise3(c.x * 26, c.y * 26, c.z * 26)); c.color = fl.map((f, n) => f + (dp[n] - f) * m); c.rough = 0.62; c.pattern = P.flesh; }));
+      if (S.spikes) for (let i = 0; i < 4; i++) kit.add(tube([[0, 0.022 * th, 0.0], [0, 0.05 * th, 0.012], [0, 0.085 * th, 0.05]], (t) => 0.009 * (1 - t) ** 0.8 + 0.0004, { seg: 10, sides: 8 }), { color: 0xb8aa86, rough: 0.5, edge: 0.4, pos: [0, 0, -0.06 - i * 0.055], scale: 1 - i * 0.14 });
+      if (S.pustules) for (let i = 0; i < 9; i++) kit.add(new THREE.SphereGeometry(0.008 + (i % 3) * 0.004, 12, 9), { color: 0x9ab828, rough: 0.12, pattern: P.glow, pos: [Math.cos(i * 2.1) * 0.028 * th, Math.abs(Math.sin(i * 2.1)) * 0.03 * th, -0.05 - i * 0.022] });
+      return kit.build();
     }
-    mk(G('ragCuff', () => new THREE.CylinderGeometry(0.05, 0.046, 0.07, 9, 1, true).rotateX(PI / 2)), lm('ragDS', () => { const m = M.rag().clone(); m.side = THREE.DoubleSide; return m; }), g, 0, 0, -0.03);
-    return g;
-  }
-  const sleeveLen = len - 0.07;
-  mk(G('fa' + len, () => new THREE.LatheGeometry([[0.0, 0.0], [0.043, 0.0], [0.045, 0.06], [0.04, sleeveLen * 0.7], [0.037, sleeveLen]].map(p => new THREE.Vector2(p[0], p[1])), 18).rotateX(-PI / 2).scale(0.92, 1, 1)), S.sleeve, g);
-  mk(G('cuff', () => new THREE.TorusGeometry(0.037, 0.008, 8, 20).scale(0.92, 1, 1)), S.cuff, g, 0, 0, -sleeveLen);
-  mk(G('cuff2', () => new THREE.CylinderGeometry(0.041, 0.04, 0.022, 18).rotateX(PI / 2).scale(0.92, 1, 1)), S.cuff, g, 0, 0, -sleeveLen + 0.016);
-  mk(G('fskin' + len, () => new THREE.CylinderGeometry(0.03, 0.034, 0.08, 16).rotateX(PI / 2).scale(0.8, 1, 1)), S.armour ? M.gold() : S.glove, g, 0, 0, -len + 0.04);
-  if (S.armour) {
-    mk(G('bracer', () => new THREE.CylinderGeometry(0.044, 0.05, 0.13, 8).rotateX(PI / 2).scale(0.9, 1, 1)), M.gold(), g, 0, 0, -len + 0.12);
-    mk(G('bracerEdge', () => new THREE.TorusGeometry(0.046, 0.004, 6, 8).scale(0.9, 1, 1)), M.obsidian(), g, 0, 0, -len + 0.055);
-    mk(G('gemArm', () => new THREE.OctahedronGeometry(0.008, 0)), M.glowRed(), g, 0.045 * side, 0, -len + 0.12);
-  }
-  if (S.watch && side < 0) {
-    mk(G('watchBand', () => new THREE.TorusGeometry(0.0315, 0.005, 6, 20).scale(0.8, 1, 1.6)), M.polymer(), g, 0, 0, -len + 0.03);
-    const face = new THREE.Group(); face.position.set(0, 0.031, -len + 0.03); g.add(face);
-    mk(G('watchCase', () => new THREE.CylinderGeometry(0.0125, 0.0125, 0.008, 20)), M.steelBright(), face);
-    mk(G('watchLens', () => new THREE.CylinderGeometry(0.0105, 0.0105, 0.0015, 20)), M.lens(), face, 0, 0.0045, 0);
-    mk(G('watchBezel', () => new THREE.TorusGeometry(0.0115, 0.0016, 6, 20).rotateX(PI / 2)), M.polymer(), face, 0, 0.0045, 0);
-  }
-  return g;
+    // sleeve: loose cloth that bunches up toward the cuff
+    const end = len - 0.055;
+    K.cone('arm', [0, 0, 0.02], [0, 0, -end * 0.55], 0.0465, 0.0425, { k: 0.02, tag: 'sleeve' });
+    K.cone('arm', [0, 0, -end * 0.55], [0, 0, -end], 0.0425, 0.0365, { k: 0.02, tag: 'sleeve' });
+    K.displace = (x, y, z) => {
+      const w = noise3(x * 16, y * 16, z * 16) * 1.7, t = smoothstep(-0.02, -end, z);
+      const a = ridge(x * 13 + w, y * 13, z * 40 + w * 1.4), b = ridge(x * 26, y * 26 + 3, z * 74 + w * 2);
+      return -(a * a * (0.004 + 0.005 * t) + b * b * 0.0022) + 0.0028;
+    };
+    const sl = hex(S.sleeve);
+    kit.addSculpt(K.mesh(0.0034, (c) => { c.color = sl; c.rough = 0.92; c.pattern = S.sleevePat; }));
+    kit.add(turned([[0.0335, -0.015], [0.0385, -0.014], [0.0395, 0], [0.0385, 0.014], [0.0335, 0.015]], 34), { color: S.sleeve, rough: 0.92, pattern: S.sleevePat, pos: [0, 0, -end + 0.004], rot: [PI / 2, 0, 0], edge: 0.8 });
+    kit.add(turned([[0.026, -0.03], [0.0275, -0.02], [0.0285, 0.03]], 26), { color: S.palm, rough: 0.8, pattern: P.leather, pos: [0, 0, -len + 0.03], rot: [PI / 2, 0, 0], scale: [0.86, 1, 1.05] });
+    if (S.armour) {
+      const gold = { color: S.plate, rough: 0.27, metal: 1, pattern: P.metal };
+      kit.add(turned([[0.047, -0.075], [0.052, -0.072], [0.054, 0.0], [0.05, 0.07], [0.045, 0.074]], 10), { ...gold, pos: [0, 0, -len + 0.14], rot: [PI / 2, 0, 0] });
+      for (const z of [-0.075, 0.075]) kit.add(turned([[0.045, -0.006], [0.0555, -0.004], [0.0555, 0.004], [0.045, 0.006]], 10), { color: 0x15151a, rough: 0.2, metal: 0.5, pattern: P.paint, pos: [0, 0, -len + 0.14 + z], rot: [PI / 2, 0, 0] });
+      kit.add(new THREE.OctahedronGeometry(0.011, 0), { color: 0xff3010, rough: 0.35, pattern: P.glow, pos: [0.05 * side, 0.012, -len + 0.14] });
+    } else if (S.watch && side < 0) {
+      const poly = { color: 0x101112, rough: 0.55, pattern: P.polymer };
+      kit.add(turned([[0.0405, -0.011], [0.0425, -0.009], [0.0425, 0.009], [0.0405, 0.011]], 30), { ...poly, pos: [0, 0, -end + 0.036], rot: [PI / 2, 0, 0] });
+      kit.add(turned([[0, 0], [0.0185, 0], [0.0195, 0.003], [0.0195, 0.0085], [0.0172, 0.0115], [0.0155, 0.0115], [0.015, 0.0098], [0, 0.0098]], 34), { color: 0x2c2f33, rough: 0.34, metal: 0.9, pattern: P.metal, pos: [0.012, 0.0405, -end + 0.036], rot: [0, 0, -0.28] });
+      kit.add(new THREE.CircleGeometry(0.0148, 28), { color: 0x0a0f0c, rough: 0.08, pos: [0.0147, 0.0502, -end + 0.036], rot: [-PI / 2, 0.28, 0] });
+      for (const [L, a, w] of [[0.0085, 0.5, 0.0011], [0.0118, 2.2, 0.0008]]) kit.add(cbox(w, 0.0004, L, 0.0001), { color: 0x50ff80, rough: 0.12, pattern: P.glow, pos: [0.0149 + Math.sin(a) * L / 2, 0.0507, -end + 0.036 - Math.cos(a) * L / 2], rot: [0, -a, -0.28] });
+      kit.add(cbox(0.005, 0.005, 0.006, 0.001), { color: 0x2c2f33, rough: 0.34, metal: 0.9, pattern: P.metal, pos: [0.0335, 0.0385, -end + 0.036] });
+    }
+    return kit.build();
+  }));
 }
 function buildUpperArm(S, len) {
-  const g = new THREE.Group();
-  mk(G('ua' + len, () => new THREE.CylinderGeometry(0.046, 0.055, len, 14).rotateX(PI / 2).translate(0, 0, -len / 2).scale(0.92, 1, 1)), S.sleeve, g);
-  mk(G('elbow', () => new THREE.SphereGeometry(0.047, 14, 10)), S.sleeve, g, 0, 0, -len);
-  return g;
+  return armMesh(G(`upper_${S.id}`, () => {
+    const K = new Sculpt(ORIGIN);
+    K.cone('arm', [0, 0, 0.02], [0, 0, -len], 0.056, 0.0485, { k: 0.02 });
+    K.displace = (x, y, z) => -0.007 * ridge(x * 13, y * 13, z * 34 + noise3(x * 12, y * 12, z * 12) * 2) + 0.003;
+    const c0 = hex(S.sleeve || S.flesh);
+    return new MeshKit().addSculpt(K.mesh(0.007, (c) => { c.color = c0; c.rough = 0.92; c.pattern = S.zombie ? P.flesh : S.sleevePat; })).build();
+  }));
 }
 
 // ------------------------------------------------------------------ IK helpers (preallocated)
@@ -167,17 +212,18 @@ const DEFAULT_LQ = new THREE.Quaternion().setFromEuler(new THREE.Euler(0, -0.9, 
 const ONE = new THREE.Vector3(1, 1, 1), MIRROR = new THREE.Vector3(-1, 1, 1);
 
 class Arm {
-  constructor(S, side, opts) {
+  constructor(S, side) {
     this.side = side;
     this.a = 0.32; this.b = 0.29;
     this.shoulder = new THREE.Vector3(0.22 * side, -0.32, 0.25);
     this.pole = new THREE.Vector3(0.6 * side, -1, 0.25).normalize();
-    this.hand = buildHand(S, opts);
-    this.forearm = buildForearm(S, this.b, side, opts);
+    this.hand = buildHand(S);
+    this.forearm = buildForearm(S, this.b, side);
     this.upper = buildUpperArm(S, this.a);
     this.hand.root.matrixAutoUpdate = false;
     this.elbow = new THREE.Vector3();
-    this.target = null; this.targetQ = new THREE.Quaternion();
+    this.lastP = new THREE.Vector3(); this.lastQ = new THREE.Quaternion();     // last solved hand pose
+    this.fromP = new THREE.Vector3(); this.fromQ = new THREE.Quaternion(); this.blend = 1;
   }
   addTo(o) { o.add(this.upper, this.forearm, this.hand.root); }
   setVisible(v) { this.upper.visible = this.forearm.visible = this.hand.root.visible = v; }
@@ -191,6 +237,12 @@ class Arm {
       hm.multiplyMatrices(_inv, anchorObj.matrixWorld).multiply(_m2);
       hm.decompose(_pos, _q, _s);
     } else { _pos.copy(restPos); _q.copy(restQ); }
+    if (this.blend < 1) {                                    // glide from the previous grip instead of snapping
+      const t = this.blend * this.blend * (3 - 2 * this.blend);
+      _pos.lerpVectors(this.fromP, _pos, t); _q.slerpQuaternions(this.fromQ, _q.clone(), t);
+      _pos.y -= Math.sin(t * PI) * 0.025;
+    }
+    this.lastP.copy(_pos); this.lastQ.copy(_q);
     this.hand.root.matrix.compose(_pos, _q, this.side < 0 ? MIRROR : ONE);
     this.hand.root.matrixWorldNeedsUpdate = true;
     // wrist point in space coordinates
@@ -220,12 +272,11 @@ function lookAlong(obj, from, to, upHint) {
 export class ViewArms {
   constructor({ style = 'red' } = {}) {
     this.style = STYLES[style] ? style : 'red';
-    const S = STYLES[this.style]();
-    const opts = S.zombie ? { zombie: true, clawLen: 0.035 } : {};
+    const S = STYLES[this.style];
     this.object3d = new THREE.Group();
     this.object3d.name = 'viewArms';
-    this.right = new Arm(S, 1, opts);
-    this.left = new Arm(S, -1, opts);
+    this.right = new Arm(S, 1);
+    this.left = new Arm(S, -1);
     this.right.addTo(this.object3d); this.left.addTo(this.object3d);
     this.gun = null;
     this.grip = 'none';
@@ -237,7 +288,7 @@ export class ViewArms {
   attach(gun) {
     if (this.gun && this.gun.parent === this.object3d && this.gun !== gun) this.object3d.remove(this.gun);
     this.gun = gun || null;
-    this.leftTarget = null;
+    this.leftTarget = null; this.left.blend = 1;
     if (gun) {
       this.object3d.add(gun);
       const ud = gun.userData;
@@ -251,14 +302,20 @@ export class ViewArms {
     this._poseLeft();
   }
   // temporarily retarget the left hand (e.g. to the magazine during reload); null restores the gun's leftHand anchor
-  setLeftTarget(obj) { this.leftTarget = obj || null; this._poseLeft(); }
+  setLeftTarget(obj, grip = 'grab') {
+    if (this.leftTarget === (obj || null)) return;
+    this.leftTarget = obj || null; this.leftGrip = grip;
+    this.left.fromP.copy(this.left.lastP); this.left.fromQ.copy(this.left.lastQ); this.left.blend = 0;
+    this._poseLeft();
+  }
   _poseLeft() {
     let p = this.grip === 'pistol' ? 'supportPistol' : this.grip === 'none' ? 'none' : 'support';
-    if (this.leftTarget) p = 'grab';
+    if (this.leftTarget) p = this.leftGrip || 'grab';
     if (this.style === 'zombie' && !this.gun) p = 'claw';
     poseHand(this.left.hand, p);
   }
-  update() {
+  update(dt = 0) {
+    this.left.blend = Math.min(1, this.left.blend + dt * 6.5);
     const o = this.object3d;
     o.updateWorldMatrix(true, true);
     const A = this.gun?.userData.anchors || NO_ANCHORS;
@@ -280,34 +337,27 @@ function handQOf(a, def) {
 
 // ------------------------------------------------------------------ zombie claws (zombie-mode first person)
 const ZK = {
-  normal: { mat: () => M.zombieSkin(), claw: 0.045, thick: 1 },
-  host: { mat: () => M.zombieSkinRed(), claw: 0.07, thick: 1.15, spikes: true },
-  fast: { mat: () => M.zombieSkinGrey(), claw: 0.06, thick: 0.85 },
-  heavy: { mat: () => M.zombieSkin(), claw: 0.04, thick: 1.35 },
-  exploder: { mat: () => M.zombieSkin(), claw: 0.035, thick: 1.05, pustules: true },
-  boss: { mat: () => M.zombieSkinRed(), claw: 0.09, thick: 1.4, spikes: true },
+  normal: { flesh: 0x6f7a5c, claw: 0.045, thick: 1 },
+  host: { flesh: 0x7d5248, claw: 0.07, thick: 1.15, spikes: true },
+  fast: { flesh: 0x77706c, claw: 0.06, thick: 0.85 },
+  heavy: { flesh: 0x6a6660, claw: 0.04, thick: 1.35 },
+  exploder: { flesh: 0x7c8250, claw: 0.035, thick: 1.05, pustules: true },
+  boss: { flesh: 0x6e4238, claw: 0.09, thick: 1.4, spikes: true },
 };
 export function buildZombieClaws(kind = 'normal') {
   const K = ZK[kind] || ZK.normal;
-  const S = { glove: K.mat(), claw: M.bone(), zombie: true };
+  const S = { ...K, id: `z_${kind}`, zombie: true, deep: 0x47180f };
   const make = side => {
     const g = new THREE.Group(); g.name = 'zombieClaw_' + (side > 0 ? 'R' : 'L');
-    const h = buildHand(S, { clawLen: K.claw, thick: K.thick });
+    const h = buildHand(S);
     poseHand(h, 'claw');
     // palm down, wrist at the origin
     const hp = new THREE.Group(); hp.rotation.z = PI / 2; g.add(hp);
     h.root.position.copy(h.wrist).negate(); hp.add(h.root);
     h.root.scale.setScalar(K.thick > 1 ? 1 + (K.thick - 1) * 0.5 : 1);
-    const fa = buildForearm(S, 0.32, side, { zombie: true, thick: K.thick });
+    const fa = buildForearm(S, 0.32, 1);
     fa.position.z = 0.32; // elbow end at +Z, wrist at the origin
     g.add(fa);
-    if (K.spikes) for (let i = 0; i < 4; i++) {
-      const sp = mk(G('zspike', () => new THREE.ConeGeometry(0.008, 0.045, 6).translate(0, 0.0225, 0)), M.bone(), g, 0, 0.03 * K.thick, 0.06 + i * 0.06);
-      sp.rotation.x = -0.6;
-    }
-    if (K.pustules) for (let i = 0; i < 5; i++) {
-      const p = mk(sphere(), M.glowGreen(), g, (i % 2 ? 0.02 : -0.02), 0.028, 0.05 + i * 0.05); p.scale.setScalar(0.009 + (i % 3) * 0.003);
-    }
     if (side < 0) g.scale.x = -1;
     g.userData.hand = h;
     return g;

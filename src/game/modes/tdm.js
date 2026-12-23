@@ -1,6 +1,6 @@
 // 团队竞技 (TDM) and 个人竞技 (FFA)
 import { BaseMode, TEAM_NAMES } from './base.js';
-import { Audio } from '../../audio.js';
+import { Audio } from '../../audio/index.js';
 
 export class TDMMode extends BaseMode {
   constructor(game, cfg) {

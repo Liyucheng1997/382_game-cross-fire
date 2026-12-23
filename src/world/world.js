@@ -37,6 +37,20 @@ export class World {
       }
   }
 
+  removeBox(b) {
+    for (const arr of this.grid.values()) { const i = arr.indexOf(b); if (i >= 0) arr.splice(i, 1); }
+    const i = this.boxes.indexOf(b);
+    if (i >= 0) this.boxes.splice(i, 1);
+  }
+
+  // distance along the ray at which it leaves a box (for bullet penetration)
+  static exitDistance(c, o, d) {
+    let t = Infinity;
+    const O = [o.x, o.y, o.z], D = [d.x, d.y, d.z];
+    for (let i = 0; i < 3; i++) if (Math.abs(D[i]) > 1e-9) t = Math.min(t, Math.max((c.min[i] - O[i]) / D[i], (c.max[i] - O[i]) / D[i]));
+    return t;
+  }
+
   // colliders overlapping an x/z rectangle
   query(x0, z0, x1, z1, out = []) {
     out.length = 0;
@@ -128,7 +142,7 @@ export class World {
 
   // Ray vs world. Returns {t, point, normal, mat} or null. dir must be normalised.
   raycast(origin, dir, maxDist = 500) {
-    let best = maxDist, bestN = null, bestMat = null;
+    let best = maxDist, bestN = null, bestMat = null, bestC = null;
     const ox = origin.x, oy = origin.y, oz = origin.z;
     const dx = dir.x, dy = dir.y, dz = dir.z;
     // walk the spatial grid along the ray (2D DDA over x/z)
@@ -147,7 +161,7 @@ export class World {
         if (tested.has(c)) continue;
         tested.add(c);
         const res = c.ramp ? rayRamp(c, ox, oy, oz, dx, dy, dz, best) : rayBox(c, ox, oy, oz, dx, dy, dz, best);
-        if (res) { best = res.t; bestN = res.n; bestMat = c.mat; }
+        if (res) { best = res.t; bestN = res.n; bestMat = c.mat; bestC = c; }
       }
       if (tMaxX < tMaxZ) { tCell = tMaxX; tMaxX += tDeltaX; gx += stepX; }
       else { tCell = tMaxZ; tMaxZ += tDeltaZ; gz += stepZ; }
@@ -158,6 +172,7 @@ export class World {
       point: new THREE.Vector3(ox + dx * best, oy + dy * best, oz + dz * best),
       normal: new THREE.Vector3(bestN[0], bestN[1], bestN[2]),
       mat: bestMat,
+      box: bestC,
     };
   }
 

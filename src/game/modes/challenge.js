@@ -2,7 +2,7 @@
 // Chests give an instant buff and are opened (翻牌) for permanent rewards at the end of the match.
 import * as THREE from 'three';
 import { BaseMode } from './base.js';
-import { Audio } from '../../audio.js';
+import { Audio } from '../../audio/index.js';
 import { pickNames } from '../../data/names.js';
 import { M } from '../../gfx/materials.js';
 

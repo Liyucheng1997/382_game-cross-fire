@@ -580,7 +580,7 @@ export default {
   name: '黑色城镇',
   desc: '被遗弃的夜色小镇：教堂、墓地、加油站与铁皮围场。生化模式与挑战模式专用，多处高点可据守。',
   modes: ['zombie', 'challenge', 'tdm', 'ffa'],
-  env: { preset: 'night', fogDensity: 0.028, fogColor: 0x0e1217, hemiIntensity: 0.85, sunIntensity: 0.7 },
+  env: { preset: 'night', wet: 1, fogDensity: 0.028, fogColor: 0x0e1217, hemiIntensity: 0.85, sunIntensity: 0.7 },
   size: 60,
   build(mb) {
     const m = mats();

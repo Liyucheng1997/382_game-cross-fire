@@ -6,8 +6,10 @@
 // (relative to the anchor's parent) in the canonical "handshake" hand frame used by viewarms.js:
 //   fingers (flat) along local -Z, thumb along local +Y, palm toward local -X for the right hand / +X for the (mirrored) left hand.
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { M, solid } from '../gfx/materials.js';
+import { mergeGeometries, toCreasedNormals } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { M } from '../gfx/materials.js';
+import { surfaceMaterial } from '../gfx/surface.js';
+import { MeshKit, P as PAT, cbox, turned, tessellate, bakeVoxelAO } from './kit.js';
 
 const PI = Math.PI, V3 = THREE.Vector3;
 const LOCAL = new Map();
@@ -15,29 +17,23 @@ const lm = (k, fn) => { if (!LOCAL.has(k)) LOCAL.set(k, fn()); return LOCAL.get(
 const GEO = new Map();
 const G = (k, fn) => { if (!GEO.has(k)) GEO.set(k, fn()); return GEO.get(k); };
 
-// ------------------------------------------------------------------ materials by role
-const STD = (k, o) => lm(k, () => new THREE.MeshStandardMaterial(o));
-const MAT = {
-  recv: () => M.gunmetal(), metal: () => M.blued(), bright: () => M.steelBright(),
-  alu: () => STD('alu', { color: 0x25272b, metalness: 0.75, roughness: 0.42 }),
-  dark: () => STD('dark', { color: 0x050506, metalness: 0.2, roughness: 0.85 }),
-  poly: () => M.polymer(), tan: () => M.polymerTan(), od: () => M.polymerOD(), wood: () => M.wood(), rubber: () => M.rubber(),
-  brass: () => M.brass(), copper: () => M.copper(), lens: () => M.lens(), blade: () => M.bladeSteel(),
-  glowR: () => M.glowRed(), glowG: () => M.glowGreen(), cyan: () => M.glowCyan(), white: () => M.white(),
-  gold: () => M.gold(), crimson: () => M.crimson(), obsidian: () => M.obsidian(),
-  goldDark: () => STD('goldDark', { color: 0xb07a1e, metalness: 1, roughness: 0.3 }),
-  stainless: () => STD('stainless', { color: 0xb4b8bd, metalness: 1, roughness: 0.28 }),
-  darkSteel: () => STD('darkSteel', { color: 0x2a2d33, metalness: 1, roughness: 0.2 }),
-  glass: () => lm('glass', () => new THREE.MeshPhysicalMaterial({ color: 0x9fd0ff, metalness: 0, roughness: 0.05, transparent: true, opacity: 0.16, depthWrite: false })),
-  amber: () => lm('amber', () => new THREE.MeshPhysicalMaterial({ color: 0x7a6a48, metalness: 0, roughness: 0.25, transparent: true, opacity: 0.6, clearcoat: 1 })),
-  gren: () => STD('gren', { color: 0x4b5132, metalness: 0.3, roughness: 0.6 }),
-  grenGrey: () => STD('grenGrey', { color: 0x5d6266, metalness: 0.5, roughness: 0.45 }),
-  bandG: () => STD('bandG', { color: 0x2f9a3a, metalness: 0.1, roughness: 0.5 }),
-  bandY: () => STD('bandY', { color: 0xd0a020, metalness: 0.1, roughness: 0.5 }),
-  red: () => STD('redPlastic', { color: 0x9a1a14, metalness: 0, roughness: 0.45 }),
-  cord: () => STD('cord', { color: 0x2b2a24, metalness: 0, roughness: 0.95 }),
+// ------------------------------------------------------------------ finishes by role
+// [colour, roughness, metalness, pattern] for the shared Surface material; see gfx/surface.js
+const SURF = {
+  recv: [0x4c4f54, 0.44, 0.74, PAT.metal], metal: [0x3c3f45, 0.35, 0.88, PAT.metal], bright: [0x8b8e92, 0.3, 1, PAT.metal], alu: [0x3b3e43, 0.5, 0.62, PAT.metal],
+  dark: [0x060607, 0.92, 0.1, PAT.plain], poly: [0x2b2c2f, 0.57, 0, PAT.polymer], tan: [0x86714f, 0.66, 0, PAT.polymer], od: [0x474e33, 0.62, 0, PAT.polymer],
+  wood: [0x7d4522, 0.4, 0, PAT.wood], rubber: [0x141414, 0.88, 0, PAT.leather], brass: [0xb58f42, 0.3, 1, PAT.metal], copper: [0x9c5a34, 0.34, 1, PAT.metal],
+  blade: [0xa9adb1, 0.24, 1, PAT.metal], glowR: [0xff2a10, 0.32, 0, PAT.glow], glowG: [0x30ff50, 0.28, 0, PAT.glow], cyan: [0x28c8ff, 0.3, 0, PAT.glow], white: [0xd2d2cc, 0.6, 0, PAT.plain],
+  gold: [0xd6a040, 0.25, 1, PAT.metal], goldDark: [0x94651c, 0.33, 1, PAT.metal], crimson: [0x780c0b, 0.27, 0.3, PAT.paint], obsidian: [0x0d0d11, 0.2, 0.45, PAT.paint],
+  stainless: [0x9da1a6, 0.3, 1, PAT.metal], darkSteel: [0x34373d, 0.28, 1, PAT.metal], gren: [0x474d30, 0.6, 0.3, PAT.paint], grenGrey: [0x62676b, 0.46, 0.6, PAT.metal],
+  bandG: [0x2b7d35, 0.5, 0, PAT.plain], bandY: [0xb88c1c, 0.5, 0, PAT.plain], red: [0x861812, 0.45, 0, PAT.polymer], cord: [0x2b2a24, 0.95, 0, PAT.cloth],
 };
-const matFor = role => (MAT[role] || MAT.recv)();
+// transparent parts keep their own materials and stay separate meshes
+const CLEAR = {
+  lens: () => M.lens(),
+  glass: () => lm('glass', () => new THREE.MeshPhysicalMaterial({ color: 0x9fd0ff, metalness: 0, roughness: 0.05, transparent: true, opacity: 0.16, depthWrite: false })),
+  amber: () => lm('amber', () => new THREE.MeshPhysicalMaterial({ color: 0x5f5236, metalness: 0, roughness: 0.22, transparent: true, opacity: 0.66, clearcoat: 1 })),
+};
 
 export const VARIANTS = {
   gold: { name: '黄金', map: { stainless: 'gold', recv: 'gold', metal: 'gold', alu: 'gold', bright: 'gold', poly: 'poly', tan: 'poly', od: 'poly', wood: 'poly', blade: 'gold', gren: 'gold', grenGrey: 'gold' } },
@@ -48,7 +44,7 @@ export const VARIANTS = {
 // ------------------------------------------------------------------ geometry helpers
 // mesh placed at (x, y, f); rx > 0 tilts the nose up
 function mesh(geo, role, parent, x = 0, y = 0, f = 0, rx = 0, ry = 0, rz = 0) {
-  const m = new THREE.Mesh(geo, matFor(role));
+  const m = new THREE.Mesh(geo, CLEAR[role] ? CLEAR[role]() : undefined);
   m.userData.role = role;
   m.position.set(x, y, -f); m.rotation.set(rx, ry, rz);
   m.castShadow = true; m.receiveShadow = true;
@@ -83,8 +79,19 @@ function ext(pts, w, o = {}) {
   const g = new THREE.ExtrudeGeometry(s, { depth, bevelEnabled: b > 0, bevelThickness: b, bevelSize: b * 0.8, bevelSegments: o.bs ?? 2, curveSegments: o.cs ?? 6 });
   g.translate(0, 0, -depth / 2); g.rotateY(PI / 2);
   if (o.taper) taper(g, o.taper);
-  g.computeVertexNormals();
-  return g;
+  return dress(g, 0);
+}
+// crease-aware normals, and wear on the bevel faces (those facing neither along nor across the extrusion axis)
+function dress(g, axis) {
+  g.deleteAttribute('uv');
+  const r = toCreasedNormals(g, 0.6), p = r.attributes.position, e = new Float32Array(p.count), a = new V3(), b = new V3(), c = new V3();
+  for (let i = 0; i < p.count; i += 3) {
+    a.fromBufferAttribute(p, i); b.fromBufferAttribute(p, i + 1).sub(a); c.fromBufferAttribute(p, i + 2).sub(a); b.cross(c).normalize();
+    const k = Math.abs(b.getComponent(axis));
+    if (k > 0.22 && k < 0.96) e[i] = e[i + 1] = e[i + 2] = 1;
+  }
+  r.setAttribute('aEdge', new THREE.BufferAttribute(e, 1));
+  return r;
 }
 // scale vertex x by fn(f, y) (wedge blades, tapered grips)
 function taper(g, fn) {
@@ -94,19 +101,20 @@ function taper(g, fn) {
   return g;
 }
 // lathe around the bore: prof = [[radius, f], ...] (f ascending = forward)
-function lathe(prof, seg = 28) {
-  const g = new THREE.LatheGeometry(prof.map(p => new THREE.Vector2(Math.max(p[0], 0.00001), p[1])), seg);
-  g.rotateX(-PI / 2);
-  return g;
+const lathe = (prof, seg = 28) => turned(prof, seg).rotateX(-PI / 2);
+// chamfered cylinder along +Y: rb at the bottom, rt at the top
+function rod(rb, rt, len, seg) {
+  const c = Math.min(rb, rt, len) * 0.14, h = len / 2;
+  return turned([[0, -h], [rb - c, -h], [rb, -h + c], [rt, h - c], [rt - c, h], [0, h]], Math.max(seg, 10));
 }
-const cylZ = (r, len, seg = 20, rf = r, open = false) => new THREE.CylinderGeometry(rf, r, len, seg, 1, open).rotateX(-PI / 2); // top (rf) forward
-const cylX = (r, len, seg = 16) => new THREE.CylinderGeometry(r, r, len, seg).rotateZ(PI / 2);
-const cylY = (r, len, seg = 16, rt = r) => new THREE.CylinderGeometry(rt, r, len, seg);
-const box = (w, h, l) => new THREE.BoxGeometry(w, h, l);
+const cylZ = (r, len, seg = 20, rf = r) => rod(r, rf, len, seg).rotateX(-PI / 2); // rf = front radius
+const cylX = (r, len, seg = 16) => rod(r, r, len, seg).rotateZ(PI / 2);
+const cylY = (r, len, seg = 16, rt = r) => rod(r, rt, len, seg);
+const box = (w, h, l) => cbox(w, h, l, Math.min(0.0022, Math.min(w, h, l) * 0.2));
 // many boxes merged into one geometry: [[w, h, l, x, y, f, rx?, ry?, rz?], ...]
 function boxes(list) {
   return mergeGeometries(list.map(([w, h, l, x, y, f, rx = 0, ry = 0, rz = 0]) => {
-    const g = new THREE.BoxGeometry(w, h, l);
+    const g = box(w, h, l);
     if (rx || ry || rz) g.applyMatrix4(new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(rx, ry, rz)));
     return g.translate(x, y, -f);
   }));
@@ -243,6 +251,20 @@ function redDot(parent, f, y, r = 0.015, len = 0.07) {
   screw(g, 0.013, 0.006, 0, 1, 0.003);
   return g;
 }
+// open reflex sight: rounded hood, tinted window, floating dot. Registers the line of sight for aiming down it.
+function reflex(parent, f, y, root = parent) {
+  const g = group(parent, 'reflex', 0, y, f), c = 0.03;
+  mesh(ext([[-0.03, 0], [-0.03, 0.011, 0.003], [0.03, 0.011, 0.003], [0.033, 0]], 0.025, { bevel: 0.0018 }), 'alu', g);
+  mesh(extZ(rectXY(0.036, 0.034, 0.008, 0, c), 0.016, { bevel: 0.0014, holes: [rectXY(0.0295, 0.0275, 0.006, 0, c)] }), 'alu', g, 0, 0, 0.006);
+  mesh(extZ(rectXY(0.0285, 0.0265, 0.006, 0, c), 0.0012, { bevel: 0 }), 'glass', g, 0, 0, 0.013);
+  mesh(new THREE.SphereGeometry(0.00055, 10, 8), 'glowR', g, 0, c, 0.012);
+  mesh(boxes([[0.014, 0.004, 0.012, 0, 0.012, -0.018], [0.03, 0.007, 0.012, 0, 0.0045, -0.004], [0.03, 0.007, 0.012, 0, 0.0045, 0.018]]), 'rubber', g);
+  screw(g, 0.015, 0.0045, -0.004, 1, 0.0028); screw(g, 0.015, 0.0045, 0.018, 1, 0.0028);
+  let oy = y + c, of = f;
+  for (let p = parent; p && p !== root; p = p.parent) { oy += p.position.y; of -= p.position.z; }
+  root.userData.sight = { rear: [oy, of], front: [oy, of + 0.4], optic: true };
+  return g;
+}
 function swivel(parent, x, y, f, rot = 0, r = 0.007) {
   return mesh(G('swivel' + r, () => new THREE.TorusGeometry(r, 0.0013, 6, 16)), 'bright', parent, x, y, f, rot, PI / 2, 0);
 }
@@ -281,7 +303,7 @@ function extZ(pts, len, o = {}) {
   const depth = Math.max(len - 2 * b, 0.0002);
   const g = new THREE.ExtrudeGeometry(s, { depth, bevelEnabled: b > 0, bevelThickness: b, bevelSize: b * 0.8, bevelSegments: 2, curveSegments: o.cs ?? 6 });
   g.translate(0, 0, -(depth + b));
-  return g;
+  return dress(g, 2);
 }
 const rectXY = (w, h, r = 0, cx = 0, cy = 0) => [[cx - w / 2, cy - h / 2, r], [cx + w / 2, cy - h / 2, r], [cx + w / 2, cy + h / 2, r], [cx - w / 2, cy + h / 2, r]];
 const clamp01 = v => Math.max(0, Math.min(1, v));
@@ -293,12 +315,14 @@ function ak47(g) {
   mesh(ext([[-0.075, 0.047], [-0.075, 0.002, 0.004], [-0.062, -0.006], [0.235, -0.006], [0.25, 0.004, 0.004], [0.25, 0.05], [-0.06, 0.05]], 0.042, { bevel: 0.0015 }), 'recv', g);
   mesh(extZ([[-0.0195, 0.046], [0.0195, 0.046], [0.0195, 0.06, 0.006], [0.012, 0.0705, 0.008], [-0.012, 0.0705, 0.008], [-0.0195, 0.06, 0.006]], 0.268, { bevel: 0.003 }), 'recv', g, 0, 0, -0.066);
   mesh(ext([[-0.02, 0.01], [-0.02, 0.034, 0.003], [0.1, 0.034, 0.003], [0.1, 0.01]], 0.0016, { bevel: 0.0004 }), 'recv', g, -0.0212); // left stamped panel
-  mesh(boxes([-0.035, -0.005, 0.025, 0.055, 0.085, 0.115, 0.145].map(f => [0.022, 0.003, 0.006, 0, 0.0712, f])), 'recv', g); // stamped ribs
+  for (const f of [-0.045, -0.015, 0.015, 0.045, 0.075, 0.105, 0.135]) mesh(extZ([[-0.0202, 0.05], [0.0202, 0.05], [0.0202, 0.0608, 0.006], [0.0125, 0.0719, 0.008], [-0.0125, 0.0719, 0.008], [-0.0202, 0.0608, 0.006]], 0.0085, { bevel: 0.0011 }), 'recv', g, 0, 0, f); // pressed ribs
   mesh(box(0.008, 0.008, 0.008), 'bright', g, 0, 0.056, -0.077); // cover release button
   // rear sight block + leaf
   mesh(ext([[0.205, 0.046], [0.205, 0.062], [0.245, 0.066, 0.003], [0.258, 0.058], [0.258, 0.046]], 0.03), 'recv', g);
   mesh(ext([[0.2, 0.064], [0.201, 0.071], [0.25, 0.068], [0.25, 0.064]], 0.016, { bevel: 0.0006 }), 'metal', g);
   mesh(boxes([[0.02, 0.006, 0.008, 0, 0.07, 0.228], [0.004, 0.004, 0.003, 0, 0.073, 0.201]]), 'bright', g);
+  mesh(boxes([[0.018, 0.016, 0.005, 0, 0.0785, 0.203], [0.0062, 0.0085, 0.004, 0.0058, 0.0895, 0.203], [0.0062, 0.0085, 0.004, -0.0058, 0.0895, 0.203]]), 'metal', g);
+  g.userData.sight = { rear: [0.0925, 0.203], front: [0.1022, 0.513] };
   // ejection port + bolt carrier / charging handle (part: bolt)
   mesh(box(0.0012, 0.016, 0.085), 'dark', g, 0.0212, 0.038, 0.125);
   const bolt = group(g, 'p_bolt', 0, 0, 0);
@@ -340,8 +364,8 @@ function ak47(g) {
   mesh(box(0.012, 0.012, 0.018), 'recv', g, 0, 0.03, 0.505); // bayonet lug
   // front sight block with ears
   mesh(ext([[0.495, 0.032], [0.497, 0.06, 0.004], [0.528, 0.06, 0.004], [0.53, 0.032]], 0.024, { bevel: 0.002 }), 'recv', g);
-  for (const x of [0.0085, -0.0085]) mesh(ext([[0.503, 0.058], [0.506, 0.094, 0.003], [0.52, 0.094, 0.003], [0.523, 0.058]], 0.0035), 'recv', g, x);
-  mesh(cylY(0.0018, 0.032, 8, 0.0013), 'bright', g, 0, 0.076, 0.513);
+  for (const x of [0.0085, -0.0085]) mesh(ext([[0.503, 0.058], [0.506, 0.1055, 0.003], [0.52, 0.1055, 0.003], [0.523, 0.058]], 0.0035), 'recv', g, x);
+  mesh(cylY(0.0018, 0.042, 8, 0.0012), 'metal', g, 0, 0.081, 0.513);
   // slant muzzle brake
   mesh(lathe([[0.0095, 0], [0.0112, 0.002], [0.0112, 0.03], [0.0098, 0.035], [0.0045, 0.035], [0.0045, 0.02]], 20), 'metal', g, 0, by, 0.53);
   mesh(box(0.012, 0.004, 0.014), 'dark', g, 0, by + 0.0095, 0.553, -0.35);
@@ -413,9 +437,8 @@ function m4a1(g) {
   birdcage(g, 0.505, by, 0.0105, 0.05);
   suppressor(g, 0.53, by, { r: 0.0195, len: 0.18 });
   // flip-up rear sight + holo
-  mesh(ext([[-0.055, 0.0745], [-0.055, 0.085, 0.002], [-0.025, 0.085, 0.002], [-0.025, 0.0745]], 0.022), 'alu', g);
-  mesh(ext([[-0.046, 0.085], [-0.044, 0.104, 0.003], [-0.036, 0.104, 0.003], [-0.034, 0.085]], 0.012, { holes: [[[-0.043, 0.094], [-0.043, 0.1], [-0.037, 0.1], [-0.037, 0.094]]] }), 'alu', g);
-  holo(g, 0.07, 0.0745);
+  mesh(ext([[-0.055, 0.0745], [-0.055, 0.083, 0.002], [-0.006, 0.083, 0.002], [-0.006, 0.0745]], 0.022), 'alu', g); // folded back-up sight
+  holo(g, 0.07, 0.0745); g.userData.sight = { rear: [0.1055, 0.07], front: [0.1055, 0.47], optic: true };
   // magazine
   const mag = group(g, 'p_mag', 0, -0.046, 0.1);
   mesh(ext([[0.002, 0.044], [0.0, -0.09], [0.011, -0.165, 0.03], [0.019, -0.18, 0.004], [0.087, -0.166, 0.004], [0.08, -0.152], [0.075, -0.08, 0.05], [0.074, 0.044]], 0.022, { bevel: 0.0014, cs: 8 }), 'alu', mag);
@@ -456,8 +479,9 @@ function an94(g) {
   mesh(ext([[0.0, 0.026], [0.17, 0.031, 0.004], [0.18, 0.021, 0.004], [0.167, 0.015], [0.03, 0.018], [0.0, 0.012]], 0.0022, { bevel: 0.0005 }), 'metal', g, 0.0232);
   // rear drum sight
   mesh(ext([[0.19, 0.07], [0.19, 0.08, 0.004], [0.24, 0.08, 0.004], [0.245, 0.07]], 0.03), 'recv', g);
-  mesh(cylX(0.016, 0.026, 24), 'recv', g, 0, 0.094, 0.215);
-  mesh(cylX(0.0165, 0.006, 24), 'rubber', g, 0, 0.094, 0.215);
+  mesh(cylX(0.009, 0.026, 24), 'recv', g, 0, 0.083, 0.215);
+  reflex(g, 0.07, 0.0715);
+  mesh(cylX(0.0094, 0.006, 24), 'rubber', g, 0, 0.083, 0.215);
   mesh(new THREE.CircleGeometry(0.003, 12), 'dark', g, 0, 0.1, 0.2005, 0, PI, 0);
   // trigger, grip
   triggerSet(g, { fb: 0.008, ff: 0.09, y: -0.004, d: 0.03, w: 0.013, ft: 0.057, role: 'poly' });
@@ -555,7 +579,8 @@ function mp5(g) {
   mesh(extZ([[-0.019, 0.026, 0.004], [0.019, 0.026, 0.004], [0.02, 0.06, 0.012], [0.012, 0.071, 0.01], [-0.012, 0.071, 0.01], [-0.02, 0.06, 0.012]], 0.3, { bevel: 0.002 }), 'recv', g, 0, 0, -0.06);
   mesh(boxes([[0.0012, 0.006, 0.2, 0.0205, 0.045, 0.08], [0.0012, 0.006, 0.2, -0.0205, 0.045, 0.08]]), 'dark', g); // pressed grooves
   mesh(box(0.0012, 0.013, 0.045), 'dark', g, 0.0205, 0.05, 0.09); // ejection port
-  rail(g, 0.0, 0.12, 0.071, { role: 'recv', w: 0.018 }); // claw-mount stand-in
+  rail(g, 0.0, 0.12, 0.071, { role: 'recv', w: 0.018 }); // optic rail
+  reflex(g, 0.06, 0.0795);
   // cocking tube + handle (part: charging) at 10 o'clock
   mesh(cylZ(0.009, 0.16, 16), 'recv', g, 0, 0.075, 0.32);
   mesh(cylZ(0.0094, 0.012, 16), 'recv', g, 0, 0.075, 0.395);
@@ -583,9 +608,7 @@ function mp5(g) {
   mesh(new THREE.TorusGeometry(0.011, 0.0025, 8, 20), 'recv', g, 0, 0.1, 0.39);
   mesh(cylY(0.0015, 0.02, 8, 0.001), 'bright', g, 0, 0.096, 0.39);
   mesh(ext([[-0.05, 0.07], [-0.048, 0.082, 0.003], [-0.02, 0.082, 0.003], [-0.018, 0.07]], 0.02), 'recv', g);
-  mesh(cylZ(0.0115, 0.02, 20), 'recv', g, 0, 0.096, -0.034);
-  mesh(new THREE.TorusGeometry(0.0115, 0.0012, 6, 20), 'bright', g, 0, 0.096, -0.024);
-  mesh(new THREE.CircleGeometry(0.0022, 10), 'dark', g, 0, 0.1, -0.0235, 0, PI, 0);
+  mesh(cylZ(0.0085, 0.02, 20), 'recv', g, 0, 0.084, -0.034);
   // retractable stock: twin rails + butt pad
   const st = group(g, 'p_stock');
   mesh(mergeGeometries([cylZ(0.0045, 0.2, 10).translate(0.017, 0.052, 0.12), cylZ(0.0045, 0.2, 10).translate(-0.017, 0.052, 0.12)]), 'recv', st);
@@ -673,10 +696,9 @@ function p90(g) {
   mesh(mergeGeometries(Array.from({ length: 16 }, (_, i) => cylX(0.0028, 0.03, 8).translate(0, 0.012 + (i % 2) * 0.006, -(0.03 + i * 0.019)))), 'brass', mag);
   mesh(boxes([[0.054, 0.006, 0.02, 0, 0.012, 0.008], [0.054, 0.008, 0.012, 0, 0.012, 0.34]]), 'poly', mag);
   grabPoint(mag, -0.03, 0.02, 0.2);
-  // reflex ring sight on the front top
-  mesh(ext([[0.17, 0.03], [0.175, 0.07, 0.01], [0.235, 0.068, 0.008], [0.24, 0.03]], 0.04, { bevel: 0.003, holes: [[[0.198, 0.04, 0.008], [0.198, 0.06, 0.008], [0.218, 0.06, 0.008], [0.218, 0.04, 0.008]]] }), 'poly', g);
-  mesh(box(0.032, 0.022, 0.0015), 'glass', g, 0, 0.055, 0.21).castShadow = false;
-  mesh(new THREE.TorusGeometry(0.004, 0.0004, 6, 24), 'glowR', g, 0, 0.055, 0.21).castShadow = false;
+  // low riser with an open reflex sight
+  mesh(ext([[0.155, 0.03], [0.16, 0.068, 0.006], [0.232, 0.066, 0.006], [0.24, 0.03]], 0.034, { bevel: 0.003 }), 'poly', g);
+  reflex(g, 0.196, 0.066);
   // barrel shroud + flash hider, charging handles (both sides)
   mesh(cylZ(0.0115, 0.03, 20), 'metal', g, 0, 0.014, 0.255);
   mesh(lathe([[0.007, 0], [0.0095, 0.002], [0.0095, 0.022], [0.006, 0.024], [0.004, 0.024]], 18), 'metal', g, 0, 0.014, 0.27);
@@ -895,6 +917,8 @@ function m870(g) {
   mesh(ext([[0.27, 0.042], [0.272, 0.006, 0.012], [0.46, 0.004, 0.012], [0.462, 0.042]], 0.054, { bevel: 0.009, bs: 3 }), 'wood', pump);
   mesh(boxes(Array.from({ length: 9 }, (_, i) => [0.0558, 0.004, 0.006, 0, 0.012, 0.3 + i * 0.018])), 'dark', pump);
   mesh(boxes([[0.0025, 0.006, 0.2, 0.012, 0.012, 0.18], [0.0025, 0.006, 0.2, -0.012, 0.012, 0.18]]), 'bright', pump);
+  rail(b, 0.03, 0.17, 0.07, { role: 'recv' });
+  reflex(b, 0.1, 0.0785, g); g.userData.sight.back = 0.3;
   anchor(pump, 'leftHand', -0.018, -0.006, 0.37, LQ(0.3, 0.25));
   anchor(b, 'rightHand', 0, 0.063, -0.08, RQ(1.15));
   anchor(b, 'muzzle', 0, by, 0.672); anchor(b, 'eject', 0.019, 0.044, 0.1);
@@ -918,7 +942,7 @@ function xm1014(g) {
   mesh(ext([[-0.04, 0.0765], [-0.04, 0.084, 0.002], [-0.005, 0.084, 0.002], [-0.005, 0.0765]], 0.03), 'recv', g);
   for (const s of [1, -1]) mesh(ext([[-0.035, 0.084], [-0.032, 0.112, 0.004], [-0.018, 0.112, 0.003], [-0.012, 0.084]], 0.003), 'recv', g, s * 0.012);
   mesh(new THREE.TorusGeometry(0.0055, 0.0018, 8, 20), 'recv', g, 0, 0.1, -0.024);
-  mesh(box(0.004, 0.012, 0.004), 'recv', g, 0, 0.09, -0.024);
+  reflex(g, 0.03, 0.0765);
   // collapsible tube stock
   mesh(lathe([[0.0145, -0.24], [0.0145, -0.06], [0.016, -0.058]], 24), 'alu', g, 0, 0.044, 0);
   mesh(cylZ(0.018, 0.008, 12), 'recv', g, 0, 0.044, -0.066);
@@ -955,7 +979,7 @@ function m249(g) {
   const cov = group(g, 'p_beltCover', 0, 0.07, -0.03);
   mesh(ext([[0.0, 0.0], [0.002, 0.018, 0.006], [0.2, 0.02, 0.006], [0.23, 0.012], [0.23, 0.0]], 0.05, { bevel: 0.003 }), 'recv', cov);
   rail(cov, 0.03, 0.2, 0.02, { role: 'recv' });
-  mesh(ext([[-0.01, 0.01], [-0.006, 0.042, 0.004], [0.012, 0.042, 0.004], [0.016, 0.01]], 0.018, { holes: [[[-0.002, 0.026], [-0.002, 0.036], [0.008, 0.036], [0.008, 0.026]]] }), 'recv', cov);
+  reflex(cov, 0.12, 0.0285, g);
   mesh(cylX(0.004, 0.056, 10), 'bright', cov, 0, 0.004, 0.0);
   mesh(box(0.008, 0.008, 0.012), 'bright', cov, 0.0, 0.006, 0.232);
   // feed tray throat (left) + charging handle (right)
@@ -976,7 +1000,7 @@ function m249(g) {
   const sh = Array.from({ length: 9 }, (_, i) => { const a = 0.35 + i / 8 * (PI - 0.7); return [Math.cos(a) * 0.022, by + Math.sin(a) * 0.022]; });
   mesh(extZ(sh.concat(sh.slice().reverse().map(([x, y]) => [x * 1.12, by + (y - by) * 1.12])), 0.24, { bevel: 0.0008 }), 'recv', g, 0, 0, 0.3);
   mesh(boxes(Array.from({ length: 10 }, (_, i) => [0.005, 0.0012, 0.01, 0, by + 0.0235, 0.32 + i * 0.022])), 'dark', g);
-  mesh(ext([[0.31, 0.088], [0.318, 0.14, 0.012], [0.42, 0.14, 0.012], [0.428, 0.088], [0.412, 0.088], [0.405, 0.126, 0.006], [0.333, 0.126, 0.006], [0.326, 0.088]], 0.016, { bevel: 0.002 }), 'poly', g);
+  mesh(ext([[0.31, 0], [0.318, 0.052, 0.012], [0.42, 0.052, 0.012], [0.428, 0], [0.412, 0], [0.405, 0.038, 0.006], [0.333, 0.038, 0.006], [0.326, 0]], 0.016, { bevel: 0.002 }), 'poly', g, -0.012, 0.084, 0, 0, 0, 1.25);
   mesh(cylZ(0.009, 0.3, 16), 'metal', g, 0, 0.028, 0.41);
   mesh(ext([[0.27, 0.05], [0.272, 0.006, 0.01], [0.46, 0.008, 0.01], [0.47, 0.04]], 0.052, { bevel: 0.007, bs: 3 }), 'poly', g);
   mesh(boxes(Array.from({ length: 8 }, (_, i) => [0.054, 0.0035, 0.006, 0, 0.012, 0.3 + i * 0.02])), 'poly', g);
@@ -1267,24 +1291,80 @@ function ornament(g, kind, orn) {
 const BUILDERS = { ak47,m4a1,an94,sg552,mp5,uzi,p90,awm,m82a1,svd,m870,xm1014,m249,deagle,usp,glock18,knife,axe,machete,he,flash,smoke };
 export const GUN_IDS = Object.keys(BUILDERS);
 const TEMPLATES = new Map();
-function template(id) {
-  if (!TEMPLATES.has(id)) {
+const MOVING = /^(p_|scope$|selector$)/;
+
+// collapse the authored parts: one merged, AO-baked mesh for the body and one per moving part
+function compact(g, V, lite) {
+  g.updateMatrixWorld(true);
+  const holders = new Map();                                     // Object3D -> { kit, clear: [] }
+  const owner = (o) => { for (let p = o.parent; p && p !== g; p = p.parent) if (MOVING.test(p.name) && p.name !== 'scope' && p.name !== 'selector') return p; return g; };
+  const meshes = [];
+  g.traverse((o) => { if (o.isMesh) meshes.push(o); });
+  for (const m of meshes) {
+    const own = owner(m), role = V?.map[m.userData.role] || m.userData.role;
+    if (!holders.has(own)) holders.set(own, { kit: new MeshKit(), clear: [], n: 0 });
+    const H = holders.get(own);
+    if (CLEAR[role]) { H.clear.push(m); continue; }
+    if (lite && m.geometry.boundingSphere === null) m.geometry.computeBoundingSphere();
+    if (lite && m.geometry.boundingSphere.radius < 0.006) continue;
+    const [color, rough, metal, pattern] = SURF[role] || SURF.recv;
+    H.kit.add(lite ? m.geometry : tessellate(m.geometry, 0.02), { matrix: m.matrixWorld, color, rough, metal, pattern });
+    H.n++;
+  }
+  const out = new THREE.Group(); out.name = g.name; out.userData = g.userData;
+  const built = [];
+  for (const [own, H] of holders) {
+    let node = out;
+    if (own !== g) { node = new THREE.Group(); node.name = own.name; node.position.setFromMatrixPosition(own.matrixWorld); node.quaternion.setFromRotationMatrix(own.matrixWorld); out.add(node); }
+    H.node = node;
+    if (H.n) { H.geo = H.kit.build(); built.push(H.geo); }
+  }
+  if (!lite) bakeVoxelAO(built, 0.0042, { reach: 8, strength: 0.95 });
+  const inv = new THREE.Matrix4();
+  for (const [own, H] of holders) {
+    if (own !== g) inv.copy(own.matrixWorld).invert(); else inv.identity();
+    if (H.geo) {
+      // moving parts go back to their own pivot after sharing one space for the bake
+      H.geo.applyMatrix4(inv); H.geo.computeBoundingSphere();
+      const m = new THREE.Mesh(H.geo, surfaceMaterial('gun', { grime: 0.7 }));
+      m.castShadow = m.receiveShadow = true;
+      H.node.add(m);
+    }
+    for (const c of H.clear) {
+      const k = new THREE.Mesh(c.geometry, c.material);
+      inv.clone().multiply(c.matrixWorld).decompose(k.position, k.quaternion, k.scale);
+      k.castShadow = false; k.userData.clear = true;
+      H.node.add(k);
+    }
+  }
+  // anchors and pivots that hold no geometry
+  g.traverse((o) => {
+    if (o.isMesh || holders.has(o) || o === g) return;
+    if (!o.name.startsWith('a_') && !o.name.startsWith('p_') && o.name !== 'handGrab') return;
+    const own = o.name === 'handGrab' ? owner(o) : g, H = holders.get(own), e = new THREE.Object3D();
+    e.name = o.name; Object.assign(e.userData, o.userData);
+    e.position.setFromMatrixPosition(o.matrixWorld).applyMatrix4(own === g ? new THREE.Matrix4() : new THREE.Matrix4().copy(own.matrixWorld).invert());
+    (H?.node || out).add(e);
+  });
+  return out;
+}
+
+function template(id, variant, lite) {
+  const key = `${id}:${variant}:${lite ? 1 : 0}`;
+  if (!TEMPLATES.has(key)) {
     const fn = BUILDERS[id];
     if (!fn) throw new Error('unknown gun id ' + id);
     const g = new THREE.Group(); g.name = 'gun_' + id;
-    const meta = fn(g);
-    g.userData = { id, kind: meta.kind, length: meta.length, orn: meta.orn || null, scoped: !!meta.scoped, grip: meta.grip || (meta.kind === 'pistol' ? 'pistol' : meta.kind === 'melee' ? 'knife' : meta.kind === 'grenade' ? 'grenade' : 'rifle') };
-    TEMPLATES.set(id, g);
+    const meta = fn(g), V = VARIANTS[variant];
+    g.userData = { id, sight: g.userData.sight || null, kind: meta.kind, length: meta.length, orn: meta.orn || null, scoped: !!meta.scoped, grip: meta.grip || (meta.kind === 'pistol' ? 'pistol' : meta.kind === 'melee' ? 'knife' : meta.kind === 'grenade' ? 'grenade' : 'rifle') };
+    if (V?.ornament && meta.orn) ornament(g, V.ornament, meta.orn);
+    TEMPLATES.set(key, compact(g, V, lite));
   }
-  return TEMPLATES.get(id);
+  return TEMPLATES.get(key);
 }
-export function buildGun(id, { variant = 'default' } = {}) {
-  const g = template(id).clone(true);
-  const V = VARIANTS[variant];
-  if (V) {
-    g.traverse(o => { if (o.isMesh && V.map[o.userData.role]) o.material = matFor(V.map[o.userData.role]); });
-    if (V.ornament && g.userData.orn) ornament(g, V.ornament, g.userData.orn);
-  }
+// lite: fewer triangles for guns carried by other players
+export function buildGun(id, { variant = 'default', lite = false } = {}) {
+  const g = template(id, variant, lite).clone(true);
   const anchors = { muzzle: null, eject: null, rightHand: null, leftHand: null }, parts = {};
   g.traverse(o => {
     if (o.name.startsWith('a_')) anchors[o.name.slice(2)] = o;
@@ -1303,17 +1383,18 @@ const SHELLS = {
   pistol: { r: 0.0049, L: 0.019, neck: 0.94 },
   sniper: { r: 0.0074, L: 0.069, neck: 0.58 },
 };
+const finish = (role, geo) => { const [color, rough, metal, pattern] = SURF[role]; return new MeshKit().add(geo, { color, rough, metal, pattern }).build(); };
 export function buildShell(kind = 'rifle') {
   if (kind === 'shotgun') {
-    const hull = new THREE.Mesh(G('shellHull', () => lathe([[0.0098, 0.012], [0.0102, 0.013], [0.0102, 0.068], [0.009, 0.07], [0.003, 0.07]], 16)), matFor('red'));
-    const base = new THREE.Mesh(G('shellBase', () => lathe([[0, 0], [0.0112, 0], [0.0112, 0.0015], [0.0104, 0.0018], [0.0104, 0.0135], [0.0098, 0.0135]], 16)), matFor('brass'));
+    const hull = new THREE.Mesh(G('shellHull', () => finish('red', lathe([[0.0098, 0.012], [0.0102, 0.013], [0.0102, 0.068], [0.009, 0.07], [0.003, 0.07]], 16))), surfaceMaterial('gun'));
+    const base = new THREE.Mesh(G('shellBase', () => finish('brass', lathe([[0, 0], [0.0112, 0], [0.0112, 0.0015], [0.0104, 0.0018], [0.0104, 0.0135], [0.0098, 0.0135]], 16))), surfaceMaterial('gun'));
     hull.add(base); hull.castShadow = base.castShadow = true;
     return hull;
   }
   const s = SHELLS[kind] || SHELLS.rifle;
-  const geo = G('shell' + kind, () => lathe([[0, 0], [s.r * 0.98, 0], [s.r * 0.98, 0.0012], [s.r * 0.82, 0.0017], [s.r * 0.82, 0.0029], [s.r, 0.0035],
-    [s.r * 0.97, s.L * 0.72], [s.r * s.neck, s.L * 0.82], [s.r * s.neck, s.L], [s.r * s.neck * 0.85, s.L]], 12));
-  const m = new THREE.Mesh(geo, matFor('brass'));
+  const geo = G('shell' + kind, () => finish('brass', lathe([[0, 0], [s.r * 0.98, 0], [s.r * 0.98, 0.0012], [s.r * 0.82, 0.0017], [s.r * 0.82, 0.0029], [s.r, 0.0035],
+    [s.r * 0.97, s.L * 0.72], [s.r * s.neck, s.L * 0.82], [s.r * s.neck, s.L], [s.r * s.neck * 0.85, s.L]], 12)));
+  const m = new THREE.Mesh(geo, surfaceMaterial('gun'));
   m.castShadow = true;
   return m;
 }

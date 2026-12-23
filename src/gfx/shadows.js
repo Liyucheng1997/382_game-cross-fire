@@ -37,7 +37,7 @@ const PCSS = /* glsl */`
 		float blk = 0.0, nb = 0.0;
 		for ( int i = 0; i < ${SEARCH_TAPS}; i ++ ) {
 			vec2 o = cfVogel( i, ${SEARCH_TAPS}, phi ) * searchR;
-			float d = unpackRGBAToDepth( texture2D( shadowMap, sc.xy + o ) );
+			float d = unpackRGBAToDepth( textureLod( shadowMap, sc.xy + o, 0.0 ) );
 			if ( d < zr + dot( o, dz ) ) { blk += d; nb += 1.0; }
 		}
 		if ( nb < 0.5 ) return 1.0;
@@ -47,7 +47,7 @@ const PCSS = /* glsl */`
 		float lit = 0.0;
 		for ( int i = 0; i < ${FILTER_TAPS}; i ++ ) {
 			vec2 o = cfVogel( i, ${FILTER_TAPS}, phi + 1.7 ) * penUv;
-			lit += step( zr + dot( o, dz ), unpackRGBAToDepth( texture2D( shadowMap, sc.xy + o ) ) );
+			lit += step( zr + dot( o, dz ), unpackRGBAToDepth( textureLod( shadowMap, sc.xy + o, 0.0 ) ) );
 		}
 		return mix( 1.0, lit / ${FILTER_TAPS}.0, shadowIntensity );
 	}

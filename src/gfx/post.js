@@ -49,7 +49,7 @@ void main(){
   for (int y = 0; y < 6; y++) for (int x = 0; x < 8; x++) {
     vec2 uv = (vec2(float(x), float(y)) + 0.5) / vec2(8.0, 6.0);
     float w = 1.0 - 0.7 * length(uv - 0.5);
-    sum += log(max(texture2D(tLum, uv).a, 1e-3)) * w; ws += w;
+    sum += log(max(textureLod(tLum, uv, 0.0).a, 1e-3)) * w; ws += w;
   }
   float lum = exp(sum / ws);
   float vis = 0.0;
@@ -57,7 +57,7 @@ void main(){
     for (int i = 0; i < 12; i++) {
       float r = sqrt((float(i) + 0.5) / 12.0), th = float(i) * 2.39996323;
       vec2 p = uSunUv + r * vec2(cos(th), sin(th)) * 0.011 * vec2(1.0 / uAspect, 1.0);
-      if (p.x > 0.0 && p.x < 1.0 && p.y > 0.0 && p.y < 1.0 && texture2D(tDepth, p).r > 0.99999) vis += 1.0 / 12.0;
+      if (p.x > 0.0 && p.x < 1.0 && p.y > 0.0 && p.y < 1.0 && textureLod(tDepth, p, 0.0).r > 0.99999) vis += 1.0 / 12.0;
     }
   }
   vec4 prev = texture2D(tPrev, vec2(0.5));
@@ -68,6 +68,7 @@ void main(){
 const COMPOSITE_FS = COMMON + /* glsl */`
 uniform sampler2D tScene, tBloom, tAdapt;
 uniform vec3 uSunCol; uniform vec2 uSunUv;
+uniform sampler2D tShaft; uniform float uShaft, uAim;
 uniform float uTime, uAspect, uBloom, uFlare, uCA, uVignette, uExposure, uAuto, uKey, uSaturation, uLowHealth, uAgxMix, uContrast, uTone;
 
 // ---- AgX (same fit three.js ships) ----
@@ -123,7 +124,13 @@ void main(){
   // radial chromatic aberration, only toward the corners
   vec2 off = c * r2 * uCA;
   vec3 col = vec3(texture2D(tScene, vUv + off).r, texture2D(tScene, vUv).g, texture2D(tScene, vUv - off).b);
+  if (uAim > 0.01) {                                      // sights up: periphery softens
+    float k = uAim * smoothstep(0.10, 0.75, r2) * 0.0042; vec3 q = vec3(0.0);
+    for (int i = 0; i < 8; i++) { float a = float(i) * 0.7854; q += textureLod(tScene, vUv + vec2(cos(a) / uAspect, sin(a)) * k * (1.0 + float(i & 1)), 0.0).rgb; }
+    col = mix(col, q / 8.0, uAim * smoothstep(0.08, 0.4, r2));
+  }
   col += texture2D(tBloom, vUv).rgb * uBloom;
+  col += uSunCol * texture2D(tShaft, vUv).r * uShaft;
   if (ad.g > 0.003) col += flare(vUv, uSunUv) * ad.g * uFlare;
   // exposure: preset * eye adaptation (bounded so gameplay visibility stays predictable)
   col *= uExposure * mix(1.0, clamp(pow(uKey / max(ad.r, 1e-3), 0.55), 0.7, 1.45), uAuto);
@@ -176,6 +183,56 @@ void main(){
   gl_FragColor = vec4(col, 1.0);
 }`;
 
+// screen-space ambient occlusion from depth only (half resolution): normals from derivatives, 12 spiral taps, then a
+// depth-aware blur. Multiplied over the scene before the view model is drawn.
+const AO_FS = COMMON + /* glsl */`
+uniform sampler2D tDepth; uniform vec4 uProj; uniform vec2 uTexel, uClip; uniform float uRadius, uTime;
+float viewZ(float d){ return uClip.x * uClip.y / (uClip.y - d * (uClip.y - uClip.x)); }
+vec3 posAt(vec2 uv){ float z = viewZ(textureLod(tDepth, uv, 0.0).r); return vec3((uv * 2.0 - 1.0) * uProj.xy * z, -z); }
+void main(){
+  float d = texture2D(tDepth, vUv).r;
+  if (d > 0.99999) { gl_FragColor = vec4(1.0, 1.0, 0.0, 1.0); return; }
+  vec3 P = posAt(vUv);
+  vec3 r = posAt(vUv + vec2(uTexel.x, 0.0)) - P, l = P - posAt(vUv - vec2(uTexel.x, 0.0));
+  vec3 u = posAt(vUv + vec2(0.0, uTexel.y)) - P, b = P - posAt(vUv - vec2(0.0, uTexel.y));
+  vec3 N = normalize(cross(abs(r.z) < abs(l.z) ? r : l, abs(u.z) < abs(b.z) ? u : b));
+  float phi = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
+  float rad = uRadius / max(-P.z, 0.4); rad = min(rad, 0.16);
+  float occ = 0.0;
+  for (int i = 0; i < 12; i++) {
+    float t = (float(i) + 0.5) / 12.0, a = float(i) * 2.39996323 + phi;
+    vec2 o = vec2(cos(a), sin(a) * uProj.x / uProj.y) * rad * t;
+    vec3 v = posAt(vUv + o) - P; float dd = dot(v, v), inv = inversesqrt(dd + 1e-6);
+    occ += max(dot(v, N) * inv - 0.12, 0.0) * smoothstep(1.0, 0.25, sqrt(dd) / 0.9);
+  }
+  float ao = clamp(1.0 - occ / 12.0 * 2.7, 0.0, 1.0);
+  ao = mix(ao, 1.0, smoothstep(35.0, 70.0, -P.z));
+  gl_FragColor = vec4(ao, min(-P.z / 80.0, 1.0), 0.0, 1.0);
+}`;
+const AOBLUR_FS = COMMON + /* glsl */`
+uniform sampler2D tSrc; uniform vec2 uDir;
+void main(){
+  vec2 c = texture2D(tSrc, vUv).rg; float s = c.r, w = 1.0;
+  for (int i = 1; i <= 3; i++) for (int k = -1; k <= 1; k += 2) {
+    vec2 q = textureLod(tSrc, vUv + uDir * float(i * k), 0.0).rg;
+    float g = exp(-float(i * i) * 0.16) * exp(-abs(q.g - c.g) * 80.0 / (c.g * 3.0 + 0.04));
+    s += q.r * g; w += g;
+  }
+  gl_FragColor = vec4(s / w, c.g, 0.0, 1.0);
+}`;
+const AOMUL_FS = `varying vec2 vUv; uniform sampler2D tSrc; void main(){ float a = texture2D(tSrc, vUv).r; gl_FragColor = vec4(mix(vec3(0.10, 0.085, 0.08), vec3(1.0), a), 1.0); }`;
+// light shafts: march from each pixel toward the sun through the sky mask
+const SHAFT_FS = COMMON + /* glsl */`
+uniform sampler2D tDepth, tScene; uniform vec2 uSunUv; uniform float uAspect;
+void main(){
+  vec2 d = (uSunUv - vUv) / 26.0; float j = hash12(gl_FragCoord.xy); vec2 p = vUv + d * j; float s = 0.0, w = 1.0, t = 0.0;
+  for (int i = 0; i < 26; i++) {
+    vec2 q = clamp(p, vec2(0.001), vec2(0.999));
+    s += step(0.99999, textureLod(tDepth, q, 0.0).r) * w * exp(-length((q - uSunUv) * vec2(uAspect, 1.0)) * 2.6); t += w; w *= 0.955; p += d;
+  }
+  gl_FragColor = vec4(vec3(s / t), 1.0);
+}`;
+
 const LEVELS = 6;
 const _size = new THREE.Vector2();
 const _v = new THREE.Vector3(), _p = new THREE.Vector3();
@@ -185,9 +242,9 @@ export class PostFX {
     this.renderer = renderer;
     this.enabled = true;
     this.autoExposure = true;
-    this.lowHealth = 0;
+    this.lowHealth = 0; this.aim = 0;
     // look parameters (tweak live from the console: app.renderer.post.params)
-    this.params = { bloom: 0.5, threshold: 1.0, base: 0.05, flare: 1.0, ca: 0.0035, vignette: 0.22, key: 0.2, saturation: 1.06, agxMix: 0.3, contrast: 0.12, tone: 1.0, grain: 0.02, sharpen: 0.3 };
+    this.params = { bloom: 0.5, threshold: 1.0, base: 0.05, flare: 1.0, ca: 0.0035, vignette: 0.22, key: 0.2, saturation: 1.06, agxMix: 0.3, contrast: 0.14, tone: 1.0, grain: 0.018, sharpen: 0.38, ao: 1, shafts: 0.34 };
     this.sun = null;         // { dir: Vector3, color: Color } while a map with a visible sun is loaded
     this.w = 0; this.h = 0;
     this.first = true;
@@ -210,8 +267,12 @@ export class PostFX {
     this.mComp = mk(COMPOSITE_FS, {
       tScene: tex(), tBloom: tex(), tAdapt: tex(), uSunCol: { value: new THREE.Color(1, 1, 1) }, uSunUv: { value: new THREE.Vector2() },
       uTime: { value: 0 }, uAspect: { value: 1 }, uBloom: { value: 0 }, uFlare: { value: 0 }, uCA: { value: 0 }, uVignette: { value: 0 }, uExposure: { value: 1 },
-      uAuto: { value: 1 }, uKey: { value: 0.2 }, uSaturation: { value: 1 }, uLowHealth: { value: 0 }, uAgxMix: { value: 0.3 }, uContrast: { value: 0.1 }, uTone: { value: 1 },
+      uAuto: { value: 1 }, uKey: { value: 0.2 }, uSaturation: { value: 1 }, uLowHealth: { value: 0 }, uAgxMix: { value: 0.3 }, uContrast: { value: 0.1 }, uTone: { value: 1 }, tShaft: tex(), uShaft: { value: 0 }, uAim: { value: 0 },
     });
+    this.mAO = mk(AO_FS, { tDepth: tex(), uProj: { value: new THREE.Vector4() }, uTexel: { value: new THREE.Vector2() }, uClip: { value: new THREE.Vector2() }, uRadius: { value: 0.42 }, uTime: { value: 0 } });
+    this.mAOBlur = mk(AOBLUR_FS, { tSrc: tex(), uDir: { value: new THREE.Vector2() } });
+    this.mAOMul = mk(AOMUL_FS, { tSrc: tex() }, { blending: THREE.MultiplyBlending, transparent: true, premultipliedAlpha: true });
+    this.mShaft = mk(SHAFT_FS, { tDepth: tex(), tScene: tex(), uSunUv: { value: new THREE.Vector2() }, uAspect: { value: 1 } });
     this.mFinal = mk(FINAL_FS, { tSrc: tex(), uTexel: { value: new THREE.Vector2() }, uTime: { value: 0 }, uGrain: { value: 0 }, uSharpen: { value: 0 } });
 
     const hdr = { type: THREE.HalfFloatType, format: THREE.RGBAFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false, generateMipmaps: false };
@@ -220,6 +281,9 @@ export class PostFX {
     this.mips = [];
     for (let i = 0; i < LEVELS; i++) this.mips.push(new THREE.WebGLRenderTarget(2, 2, hdr));
     this.adapt = [new THREE.WebGLRenderTarget(1, 1, { ...hdr, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter }), new THREE.WebGLRenderTarget(1, 1, { ...hdr, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter })];
+    const small = { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false, generateMipmaps: false };
+    this.ao = [new THREE.WebGLRenderTarget(2, 2, small), new THREE.WebGLRenderTarget(2, 2, small)];
+    this.shaft = new THREE.WebGLRenderTarget(2, 2, small);
     this.ldr = new THREE.WebGLRenderTarget(4, 4, { minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false, generateMipmaps: false });
   }
 
@@ -231,6 +295,8 @@ export class PostFX {
     this.w = w; this.h = h;
     this.sceneRT.setSize(w, h);
     this.ldr.setSize(w, h);
+    for (const t of this.ao) t.setSize(w >> 1, h >> 1);
+    this.shaft.setSize(w >> 2, h >> 2);
     let mw = w, mh = h;
     for (const m of this.mips) { mw = Math.max(2, mw >> 1); mh = Math.max(2, mh >> 1); m.setSize(mw, mh); }
     this.first = true;
@@ -242,6 +308,57 @@ export class PostFX {
     this.renderer.render(this.quad, this.cam);
   }
 
+  // compile every material in the background for the target it will really be drawn into
+  async warm(scene, camera, overlay = null) {
+    const r = this.renderer;
+    if (this.enabled) { r.getDrawingBufferSize(_size); if (_size.x !== this.w || _size.y !== this.h) this._resize(_size.x, _size.y); }
+    r.setRenderTarget(this.enabled ? this.sceneRT : null);
+    const jobs = [r.compileAsync(scene, camera)];
+    if (overlay) jobs.push(r.compileAsync(overlay.scene, overlay.camera));
+    r.setRenderTarget(null);
+    await Promise.all(jobs);
+    this.render(scene, camera, overlay);                     // first draw uploads buffers and builds the shadow programs
+    await this.idle();
+  }
+
+  // resolves when the GPU has worked through everything submitted so far (drivers compile shaders on first use)
+  async idle(limit = 60000) {
+    const gl = this.renderer.getContext(), t0 = performance.now();
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    while (performance.now() - t0 < limit) {
+      const s = gl.clientWaitSync(sync, 0, 0);
+      if (s === gl.ALREADY_SIGNALED || s === gl.CONDITION_SATISFIED || s === gl.WAIT_FAILED) break;
+      await new Promise((r) => setTimeout(r, 30));
+    }
+    gl.deleteSync(sync);
+  }
+
+  _occlusion(camera) {
+    const u = this.mAO.uniforms, ty = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)), W = this.ao[0].width, H = this.ao[0].height;
+    u.tDepth.value = this.sceneRT.depthTexture; u.uProj.value.set(ty * camera.aspect, ty, 0, 0);
+    u.uTexel.value.set(1 / this.w, 1 / this.h); u.uClip.value.set(camera.near, camera.far); u.uRadius.value = 0.42 / ty * 0.5 * this.params.ao;
+    this._pass(this.mAO, this.ao[0]);
+    const b = this.mAOBlur.uniforms;
+    b.tSrc.value = this.ao[0].texture; b.uDir.value.set(1 / W, 0); this._pass(this.mAOBlur, this.ao[1]);
+    b.tSrc.value = this.ao[1].texture; b.uDir.value.set(0, 1 / H); this._pass(this.mAOBlur, this.ao[0]);
+    this.mAOMul.uniforms.tSrc.value = this.ao[0].texture;
+    this._pass(this.mAOMul, this.sceneRT);
+  }
+  // returns 0..1: how much of the effect applies (sun roughly in view)
+  _shafts(camera) {
+    if (!this.sun || !this.params.shafts) return 0;
+    _v.copy(this.sun.dir).multiplyScalar(1000).add(camera.getWorldPosition(_p)).applyMatrix4(camera.matrixWorldInverse);
+    if (_v.z >= 0) return 0;
+    _v.applyMatrix4(camera.projectionMatrix);
+    const k = 1 - THREE.MathUtils.smoothstep(Math.max(Math.abs(_v.x), Math.abs(_v.y)), 1.0, 1.7);
+    if (k <= 0) return 0;
+    const u = this.mShaft.uniforms;
+    u.tDepth.value = this.sceneRT.depthTexture; u.uSunUv.value.set(_v.x * 0.5 + 0.5, _v.y * 0.5 + 0.5); u.uAspect.value = this.w / this.h;
+    this._pass(this.mShaft, this.shaft);
+    return k;
+  }
+
   // overlay: optional { scene, camera } drawn on top with a cleared depth buffer (the first-person viewmodel)
   render(scene, camera, overlay = null) {
     const r = this.renderer;
@@ -249,7 +366,7 @@ export class PostFX {
       r.setRenderTarget(null);
       r.autoClear = true;
       r.render(scene, camera);
-      if (overlay) { r.autoClear = false; r.clearDepth(); r.render(overlay.scene, overlay.camera); r.autoClear = true; }
+      if (overlay) { r.autoClear = false; r.clearDepth(); overlay.before?.(); r.render(overlay.scene, overlay.camera); overlay.after?.(); r.autoClear = true; }
       return;
     }
     r.getDrawingBufferSize(_size);
@@ -263,8 +380,14 @@ export class PostFX {
     r.setRenderTarget(this.sceneRT);
     r.autoClear = true;
     r.render(scene, camera);
-    if (overlay) { r.autoClear = false; r.clearDepth(); r.render(overlay.scene, overlay.camera); }
     r.autoClear = false;
+    if (P.ao > 0) this._occlusion(camera);
+    const shafts = this._shafts(camera);
+    if (overlay) {
+      r.setRenderTarget(this.sceneRT);
+      r.clearDepth();
+      overlay.before?.(); r.render(overlay.scene, overlay.camera); overlay.after?.();
+    }
 
     // ---- bloom down chain ----
     this.mPre.uniforms.tSrc.value = this.sceneRT.texture;
@@ -312,6 +435,7 @@ export class PostFX {
     cu.uBloom.value = P.bloom / LEVELS; cu.uFlare.value = P.flare; cu.uCA.value = P.ca; cu.uVignette.value = P.vignette;
     cu.uExposure.value = r.toneMappingExposure; cu.uAuto.value = this.autoExposure ? 1 : 0; cu.uKey.value = P.key;
     cu.uSaturation.value = P.saturation; cu.uLowHealth.value = this.lowHealth; cu.uAgxMix.value = P.agxMix; cu.uContrast.value = P.contrast; cu.uTone.value = P.tone;
+    cu.tShaft.value = this.shaft.texture; cu.uShaft.value = shafts * P.shafts; cu.uAim.value = this.aim;
     this._pass(this.mComp, this.ldr);
 
     // ---- final ----

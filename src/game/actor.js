@@ -75,6 +75,8 @@ export class Actor {
     this.firedThisFrame = false;
     this.chestBuff = { dmg: 1, t: 0 };
     this.groundMat = 'metal';
+    // player movement tech and aiming
+    this.ads = 0; this.adsHeld = false; this.sprinting = false; this.sliding = false; this.slideT = 0; this.slideDir = new THREE.Vector3(); this.mantle = null;
   }
 
   get weapon() { return this.slots[this.cur]; }
@@ -106,7 +108,8 @@ export class Actor {
     else {
       const w = this.weapon;
       m = w ? (w.def.speed ?? 1) : 1;
-      if (this.scope) m *= 0.6;
+      if (this.scope) m *= 0.6; else if (this.ads > 0) m *= 1 - 0.36 * this.ads;
+      if (this.sprinting) m *= 1.36;
       if (this.hero) m *= 1.1;
     }
     if (this.crouch > 0.5) m *= 0.45;
@@ -116,7 +119,14 @@ export class Actor {
 
   // wish: world-space horizontal unit vector (or zero), jump: bool
   move(dt, wish, jump, world, slowAir = true) {
-    const speed = BASE_SPEED * this.speedMul();
+    if (this.mantle) return this.moveMantle(dt);
+    let speed = BASE_SPEED * this.speedMul();
+    if (this.sliding) {                                   // momentum carries a slide; it bleeds off and ends on its own
+      this.slideT -= dt;
+      speed = 8.6 * Math.max(0.35, this.slideT / 0.8);
+      wish = this.slideDir;
+      if (this.slideT <= 0.18 || !this.onGround || jump) this.sliding = false;
+    }
     // crouch blend
     const tc = this.wantCrouch ? 1 : 0;
     if (tc < this.crouch || this.canStand(world)) this.crouch += Math.sign(tc - this.crouch) * Math.min(Math.abs(tc - this.crouch), dt * 7);
@@ -182,6 +192,34 @@ export class Actor {
     this.localMove.x = hs > 0.1 ? (this.vel.x * c - this.vel.z * s) / hs : 0;
     this.localMove.z = hs > 0.1 ? (this.vel.x * s + this.vel.z * c) / hs : 0;
     if (this.onGround) this.stepDist += hs * dt;
+  }
+
+  // climb onto a ledge between knee and just above head height: returns true when a climb starts
+  tryMantle(dir, world) {
+    if (this.mantle || this.zombie || dir.lengthSq() < 0.1) return false;
+    const p = this.pos;
+    for (const d of [0.5, 0.72]) {
+      const x = p.x + dir.x * d, z = p.z + dir.z * d;
+      const top = world.groundHeight(x, z, p.y + 2.05, 0.05), rise = top - p.y;
+      if (rise < (this.onGround ? 1.15 : 0.55) || rise > 2.05) continue;
+      const tx = p.x + dir.x * (d + 0.3), tz = p.z + dir.z * (d + 0.3);
+      if (Math.abs(world.groundHeight(tx, tz, top + 0.3, 0.05) - top) > 0.3) continue;
+      if (world.ceilingHeight(tx, tz, top + 0.05, this.radius * 0.6) - top < CROUCH_H + 0.05) continue;
+      if (world.ceilingHeight(p.x, p.z, p.y + 1, this.radius * 0.5) - top < CROUCH_H) continue;
+      this.mantle = { t: 0, dur: 0.3 + rise * 0.13, from: p.clone(), to: new THREE.Vector3(tx, top, tz) };
+      this.sliding = this.sprinting = false;
+      return true;
+    }
+    return false;
+  }
+  moveMantle(dt) {
+    const m = this.mantle;
+    m.t += dt;
+    const u = Math.min(1, m.t / m.dur), up = 1 - (1 - Math.min(1, u * 1.45)) ** 2, fwd = Math.max(0, (u - 0.38) / 0.62) ** 1.4;
+    this.pos.set(m.from.x + (m.to.x - m.from.x) * fwd, m.from.y + (m.to.y - m.from.y) * up, m.from.z + (m.to.z - m.from.z) * fwd);
+    this.vel.set((m.to.x - m.from.x) / m.dur * 0.7, 0, (m.to.z - m.from.z) / m.dur * 0.7);
+    this.moveSpeed = 1.5; this.onGround = u >= 1;
+    if (u >= 1) this.mantle = null;
   }
 
   canStand(world) {

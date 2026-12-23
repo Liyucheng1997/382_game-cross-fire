@@ -3,10 +3,12 @@ import * as THREE from 'three';
 import { weaponDef, CAT_NAMES, RARITY, SKINS } from '../data/weapons.js';
 import { currentSpread } from '../game/combat.js';
 import { TEAM_NAMES } from '../game/modes/base.js';
-import { Audio } from '../audio.js';
+import { Audio } from '../audio/index.js';
 import { rankOf, saveProfile } from '../profile.js';
 import { CHEST_TIERS } from '../game/modes/challenge.js';
 import { switchWeapon } from '../game/weaponctl.js';
+import { STREAKS } from '../game/streaks.js';
+import { progress } from '../data/missions.js';
 
 const $ = (sel, root = document) => root.querySelector(sel);
 function el(tag, cls, html) { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; }
@@ -20,6 +22,8 @@ function weaponLabel(id) {
   if (id === 'fall') return '坠落';
   if (id === 'c4') return 'C4';
   if (id === 'explode') return '自爆';
+  if (id === 'drum') return '油桶';
+  if (id === 'strike') return '空袭';
   return weaponDef(id)?.name || id || '';
 }
 
@@ -27,7 +31,9 @@ export class HUD {
   constructor(root, profile, app) {
     this.root = root; this.profile = profile; this.app = app;
     root.innerHTML = `
-      <div id="h-flash"></div><div id="h-hurt"></div><div id="h-scope"><div class="sc-h"></div><div class="sc-v"></div></div>
+      <div id="h-flash"></div><div id="h-hurt"></div><div id="h-scope"><svg viewBox="-100 -100 200 200" class="reticle">
+        <g stroke="#0a0a0a" fill="none"><path d="M-100 0H-34M34 0H100M0 34V100M0 -100V-34" stroke-width="1.5"/><path d="M-34 0H-2.4M2.4 0H34M0 2.4V34M0 -34V-2.4" stroke-width=".28"/>
+        <path d="M-24 -1.1V1.1M-18 -1.1V1.1M-12 -1.1V1.1M-6 -1.1V1.1M6 -1.1V1.1M12 -1.1V1.1M18 -1.1V1.1M24 -1.1V1.1M-1.1 6H1.1M-1.6 12H1.6M-1.1 18H1.1M-1.6 24H1.6M-1.1 -6H1.1M-1.1 -12H1.1" stroke-width=".3"/></g><circle r=".38" fill="#ff2a18"/></svg><div class="lens"></div></div><div id="h-nums"></div>
       <div id="h-cross"><i class="t"></i><i class="b"></i><i class="l"></i><i class="r"></i><i class="dot"></i></div>
       <div id="h-hit"><i></i><i></i><i></i><i></i></div>
       <div id="h-top"></div>
@@ -50,6 +56,9 @@ export class HUD {
       <div id="h-results" class="hidden"></div>
       <div id="h-count"></div>
       <div id="h-buff"></div>
+      <div id="h-medals"></div>
+      <div id="h-marks"></div>
+      <div id="h-streak"></div>
     `;
     this.miniCanvas = $('#h-mini canvas', root);
     this.miniCtx = this.miniCanvas.getContext('2d');
@@ -64,6 +73,7 @@ export class HUD {
     this.root.classList.add('active');
     for (const id of ['#h-results', '#h-death', '#h-score', '#h-pause', '#h-load', '#h-boss', '#h-thp']) $(id, this.root).classList.add('hidden');
     $('#h-feed', this.root).innerHTML = '';
+    $('#h-nums', this.root).innerHTML = ''; this.nums = [];
     this.feedItems = [];
     $('#h-cross', this.root).style.setProperty('--cc', this.profile.settings.crosshair);
   }
@@ -108,16 +118,21 @@ export class HUD {
     const w = p.weapon;
     // crosshair
     const cross = $('#h-cross', this.root);
-    const scoped = p.alive && p.scope > 0;
-    $('#h-scope', this.root).style.display = scoped ? 'block' : 'none';
+    const scoped = p.alive && p.scope > 0 && p.scopeReady;
+    const sc = $('#h-scope', this.root);
+    sc.style.display = scoped ? 'block' : 'none';
+    if (scoped) { const m = game.input.mouse; this.eyeX = (this.eyeX || 0) * 0.86 + m.dx * 0.12; this.eyeY = (this.eyeY || 0) * 0.86 + m.dy * 0.12; sc.style.setProperty('--ex', `${Math.max(-26, Math.min(26, -this.eyeX * 3))}px`); sc.style.setProperty('--ey', `${Math.max(-26, Math.min(26, -this.eyeY * 3))}px`); }
     const sniperNoCross = w && w.def.cat === 'sniper' && !scoped;
-    cross.style.display = !p.alive || scoped || sniperNoCross || p.zombie && false ? 'none' : 'block';
+    cross.style.display = !p.alive || scoped || sniperNoCross ? 'none' : 'block';
+    cross.style.opacity = p.zombie ? 1 : Math.max(0, 1 - (p.ads || 0) * 2.4) * (p.sprinting ? 0.25 : 1);
     if (w && p.alive) {
       const spread = w.def.cat === 'melee' ? 1 : currentSpread(p) + p.recoil * 0.25;
       const fovPx = innerHeight / (2 * Math.tan(THREE.MathUtils.degToRad(game.camera.fov) / 2));
       const gap = Math.min(80, 4 + Math.tan(THREE.MathUtils.degToRad(spread)) * fovPx);
       cross.style.setProperty('--gap', gap.toFixed(1) + 'px');
     }
+    this.updateNumbers(game);
+    this.updateMarkers(game);
     // flashbang & hurt overlay
     $('#h-flash', this.root).style.opacity = Math.min(1, p.flashT / 2).toFixed(3);
     // low hp vignette
@@ -163,11 +178,15 @@ export class HUD {
         <div class="tm ${info.right.cls}"><b>${info.right.score}</b><span>${info.right.name}</span>${info.right.alive != null ? `<em>存活 ${info.right.alive}</em>` : ''}</div>`;
     } else if (info.type === 'ffa') {
       top.innerHTML = `<div class="tm red"><span>第一名 ${info.leader.name}</span><b>${info.leader.kills}</b></div><div class="clock"><b>${fmtTime(info.time)}</b><span>${info.goal}</span></div><div class="tm blue"><b>${info.me.kills}</b><span>我的排名 ${info.rank}</span></div>`;
+    } else if (info.type === 'arms') {
+      top.innerHTML = `<div class="tm red"><span>领先 ${info.leader.name}</span><b>${info.leader.level + 1}</b></div><div class="clock"><b>${fmtTime(info.time)}</b><span>${info.goal}</span></div><div class="tm blue"><b>${info.level}/${info.total}</b><span>我的等级 · 第 ${info.rank} 名</span></div>`;
     } else if (info.type === 'challenge') {
       top.innerHTML = `<div class="tm green"><span>波次</span><b>${info.wave}/${info.waves}</b></div><div class="clock"><b>${info.remaining}</b><span>剩余僵尸</span></div><div class="tm gold"><b>🎁 ${info.chests}</b><span>宝箱 · 复活币 ${info.lives}</span></div>`;
     }
     $('#h-center', this.root).textContent = info.center || '';
-    $('#h-hint', this.root).textContent = info.hint || '';
+    $('#h-hint', this.root).textContent = info.hint || (game.drop ? `按 E 拾取 ${game.drop.state.def.name}（${game.drop.state.ammo} / ${game.drop.state.reserve}）` : '');
+    const ready = game.streaksOn() ? game.streaks.ready : [];
+    $('#h-streak', this.root).innerHTML = game.streaksOn() && p.alive ? `<div class="pips">${Array.from({ length: 7 }, (_, i) => `<i class="${p.streak > i ? 'on' : ''} ${[2, 4, 6].includes(i) ? 'key' : ''}"></i>`).join('')}</div>${ready.length ? `<b>G</b><span>${STREAKS[ready[ready.length - 1]].name}${ready.length > 1 ? ` ×${ready.length}` : ''}</span>` : ''}` : '';
     // buff
     $('#h-buff', this.root).textContent = p.chestBuff?.t > 0 && p.chestBuff.dmg > 1 && !p.hero ? `双倍伤害 ${Math.ceil(p.chestBuff.t)}s` : p.hero ? '英雄 · 伤害强化' : '';
     // death countdown
@@ -227,6 +246,10 @@ export class HUD {
       ctx.fillStyle = enemy ? (a.zombie ? '#7dff4a' : '#ff4040') : '#4ab4ff';
       ctx.beginPath(); ctx.arc(x, z, a.zombie === 'boss' ? 7 : 4, 0, Math.PI * 2); ctx.fill();
     }
+    if (game.mode.markers) for (const q of game.mode.markers()) {
+      ctx.save(); ctx.translate((q.pos.x - p.pos.x) * scale, (q.pos.z - p.pos.z) * scale); ctx.rotate(-p.yaw);
+      ctx.fillStyle = q.cls === 'red' ? '#ff5a4a' : q.cls === 'blue' ? '#4ab4ff' : '#d8d8d0'; ctx.font = 'bold 17px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.fillText(q.label, 0, 0); ctx.restore();
+    }
     // bomb
     const m = game.mode;
     if (m.c4?.visible) { ctx.fillStyle = '#ffcc00'; const x = (m.c4.position.x - p.pos.x) * scale, z = (m.c4.position.z - p.pos.z) * scale; ctx.fillRect(x - 4, z - 4, 8, 8); }
@@ -244,6 +267,56 @@ export class HUD {
   }
 
   // ---------------- events ----------------
+  // floating damage numbers: consecutive hits on the same spot add up
+  damageNumber(point, dmg, head, kill) {
+    if (this.profile.settings.numbers === false || dmg < 0.5) return;
+    const now = performance.now(), list = this.nums || (this.nums = []);
+    const near = list.find((n) => now - n.t < 260 && n.p.distanceToSquared(point) < 1.2);
+    if (near) { near.v += dmg; near.t = now; near.head ||= head; near.kill ||= kill; near.p.copy(point); near.e.textContent = Math.round(near.v); near.e.className = `dn ${near.head ? 'head' : ''} ${near.kill ? 'kill' : ''}`; return; }
+    if (list.length > 14) list.shift().e.remove();
+    const e = el('b', `dn ${head ? 'head' : ''} ${kill ? 'kill' : ''}`, Math.round(dmg));
+    $('#h-nums', this.root).appendChild(e);
+    list.push({ e, v: dmg, p: point.clone(), t: now, born: now, head, kill, dx: (Math.random() - 0.5) * 46 });
+  }
+  medal(text, points) {
+    const e = el('div', 'medal', `<b>${text}</b><span>+${points}</span>`);
+    const box = $('#h-medals', this.root);
+    box.prepend(e);
+    while (box.children.length > 4) box.lastChild.remove();
+    setTimeout(() => { e.classList.add('out'); setTimeout(() => e.remove(), 350); }, 2100);
+  }
+  // objective markers pinned to world positions, clamped to the screen edge
+  updateMarkers(game) {
+    const box = $('#h-marks', this.root), list = game.mode.markers?.() || [];
+    while (box.children.length > list.length) box.lastChild.remove();
+    while (box.children.length < list.length) box.appendChild(el('div', 'mark', '<b></b><em></em>'));
+    const v = this._mv || (this._mv = new THREE.Vector3());
+    list.forEach((m, i) => {
+      const e = box.children[i], W = innerWidth / 2, H = innerHeight / 2;
+      v.copy(m.pos); v.y += 2.6; v.project(game.camera);
+      let x = v.x * W, y = -v.y * H;
+      if (v.z > 1) { x = -x; y = H; }
+      const k = Math.max(Math.abs(x) / (W - 46), Math.abs(y) / (H - 130), 1);
+      e.style.transform = `translate(${W + x / k}px, ${H + y / k}px) translate(-50%, -50%)`;
+      e.className = `mark ${m.cls} ${m.hot ? 'hot' : ''}`;
+      e.style.visibility = game.player.pos.distanceTo(m.pos) < 5 ? 'hidden' : '';
+      e.style.setProperty('--p', `${Math.round(m.p * 100)}%`); e.dataset.side = m.side;
+      e.firstChild.textContent = m.label; e.lastChild.textContent = `${Math.round(game.player.pos.distanceTo(m.pos))}m`;
+    });
+  }
+  updateNumbers(game) {
+    if (!this.nums?.length) return;
+    const now = performance.now(), v = this._nv || (this._nv = new THREE.Vector3());
+    this.nums = this.nums.filter((n) => {
+      const a = (now - n.t) / 850;
+      if (a >= 1) { n.e.remove(); return false; }
+      v.copy(n.p).project(game.camera);
+      n.e.style.display = v.z > 1 ? 'none' : '';
+      n.e.style.transform = `translate(${(v.x * 0.5 + 0.5) * innerWidth + 26 + n.dx * a}px, ${(-v.y * 0.5 + 0.5) * innerHeight - 18 - 46 * (1 - (1 - a) ** 2)}px) scale(${1 + Math.max(0, 0.45 - a * 3)})`;
+      n.e.style.opacity = a < 0.55 ? 1 : (1 - a) / 0.45;
+      return true;
+    });
+  }
   hitMarker(head, kill) {
     const h = $('#h-hit', this.root);
     h.className = ''; void h.offsetWidth;
@@ -352,7 +425,7 @@ export class HUD {
     const head = '<tr><th>玩家</th><th>击杀</th><th>死亡</th><th>爆头</th><th>得分</th></tr>';
     const actors = game.actors.filter((a) => a.name);
     let html = '';
-    if (game.mode.id === 'ffa' || game.mode.id === 'challenge' || game.mode.id === 'zombie') {
+    if (game.mode.id === 'ffa' || game.mode.id === 'arms' || game.mode.id === 'challenge' || game.mode.id === 'zombie') {
       const list = game.mode.id === 'challenge' ? actors.filter((a) => !a.zombie) : actors;
       html = `<div class="sb-one"><h3>${game.mode.name} · ${game.mapDef.name}</h3><table>${head}${rows(list)}</table></div>`;
     } else {
@@ -370,7 +443,7 @@ export class HUD {
       <label>鼠标灵敏度 <input type="range" min="0.2" max="3" step="0.05" value="${st.sensitivity}" data-k="sensitivity"><span>${st.sensitivity}</span></label>
       <label>视野 FOV <input type="range" min="60" max="95" step="1" value="${st.fov}" data-k="fov"><span>${st.fov}</span></label>
       <label>音量 <input type="range" min="0" max="1" step="0.05" value="${st.volume}" data-k="volume"><span>${st.volume}</span></label>
-      <div class="keys">WASD 移动 · 空格 跳 · Ctrl/C 蹲 · Shift 静步 · R 换弹 · 1-4/滚轮 切枪 · Q 快切 · 右键 开镜/重击 · E 安放/拆除 · B 装备 · Tab 计分板 · F 僵尸技能</div>
+      <div class="keys">WASD 移动 · 空格 跳 · 双击 W 冲刺 · 冲刺中按 Ctrl/C 滑铲 · Shift 静步 · 空格 翻越 · 右键 瞄准/开镜/重击 · R 换弹 · F 检视/僵尸技能 · E 拾取/安放 · G 连杀支援 · 1-4/滚轮 切枪 · Q 快切 · B 装备 · Tab 计分板</div>
       <button class="btn primary" data-a="resume">继续游戏</button><button class="btn" data-a="quit">退出房间</button></div>`;
     p.querySelectorAll('input').forEach((inp) => inp.addEventListener('input', () => {
       const k = inp.dataset.k; st[k] = parseFloat(inp.value); inp.nextElementSibling.textContent = inp.value;
@@ -422,11 +495,12 @@ export class HUD {
     const p = game.player;
     const prof = this.profile;
     const before = rankOf(prof.exp);
-    const exp = Math.round(p.kills * 30 + p.headshots * 15 + p.score * 10 + (result.playerWon ? 300 : 100) + (game.mode.wave || 0) * 40);
+    const exp = Math.round(p.kills * 30 + p.headshots * 15 + p.score * 10 + (result.playerWon ? 300 : 100) + (game.mode.wave || 0) * 40 + (p.bonus || 0) * 0.6);
     const gp = Math.round(p.kills * 20 + (result.playerWon ? 500 : 150) + (game.mode.wave || 0) * 60);
     prof.exp += exp; prof.gp += gp;
     prof.stats.kills += p.kills; prof.stats.deaths += p.deaths; prof.stats.headshots += p.headshots; prof.stats.matches++;
     if (result.playerWon) prof.stats.wins++;
+    const missions = progress(prof, p, result, game.mode.id);
     const after = rankOf(prof.exp);
     const chests = result.chests || [];
     prof.stats.chests += chests.length;
@@ -442,6 +516,7 @@ export class HUD {
           <div class="kv"><span>爆头</span><b>${p.headshots}</b></div><div class="kv"><span>得分</span><b>${Math.round(p.score)}</b></div>
           <div class="kv"><span>经验</span><b class="up">+${exp}</b></div><div class="kv"><span>GP</span><b class="gp">+${gp}</b></div>
           <div class="rank"><span>${after.name}</span><div class="bar"><i style="width:${after.progress * 100}%"></i></div>${after.index > before.index ? '<em>军衔晋升！</em>' : ''}</div>
+          ${p.medals ? `<div class="kv"><span>战斗奖章</span><b>${p.medals}</b></div>` : ''}${missions.map((m) => `<div class="kv mis"><span>任务完成：${m.text}</span><b class="gp">+${m.gp} GP</b></div>`).join('')}
           <div class="mvp">MVP：<b>${mvp?.name}</b></div>
         </div>
         <div class="res-board"><table><tr><th>#</th><th>玩家</th><th>击杀</th><th>死亡</th><th>得分</th></tr>${sorted.slice(0, 16).map((a, i) => `<tr class="${a.isPlayer ? 'me' : ''}"><td>${i + 1}</td><td>${a.name}</td><td>${a.kills}</td><td>${a.deaths}</td><td>${Math.round(a.score)}</td></tr>`).join('')}</table></div>

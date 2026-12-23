@@ -10,12 +10,16 @@ import { Input } from './input.js';
 import { Actor, ZOMBIES, RADIUS } from './actor.js';
 import { BotBrain } from './bot.js';
 import { updateWeapon, switchWeapon, emit } from './weaponctl.js';
-import { Audio } from '../audio.js';
+import { Audio } from '../audio/index.js';
 import { buildGun, buildShell } from '../models/guns.js';
 import { createSoldier, createZombie } from '../models/characters.js';
 import { MAPS } from '../maps/index.js';
 import { createMode } from './modes/index.js';
 import { weaponDef } from '../data/weapons.js';
+import { bakeGI, clearGI } from '../gfx/gi.js';
+import { DroppedWeapon, FuelDrum, Debris } from './props.js';
+import { rng } from '../gfx/textures.js';
+import { Streaks } from './streaks.js';
 
 const _v = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
@@ -48,16 +52,28 @@ export class Game {
     this.meta = mapDef.build(mb);
     mb.finalize();
     this.killY = this.meta.killY ?? -20;
+    const sunP = this.env.sun, pre = this.env.preset;
+    bakeGI(mb.staticGroup, { bounds: this.meta.bounds, sunDir: pre.night ? null : sunP.position.clone().normalize(), sunColor: pre.sunColor, sunIntensity: pre.sunIntensity, albedo: mapDef.albedo ?? 0xa89a86 });
     this.nav = new NavGrid(this.world, this.meta.bounds, this.killY);
     this.fx = new Effects(scene);
     this.fx.onCasingBounce = (p) => { if (this.player && p.distanceTo(this.player.pos) < 6) Audio.play('casing', { pos: p, volume: 0.25, ref: 1 }); };
     this.view = new ViewModel(this.renderer, scene);
     this.view.syncLighting(this.env);
+    this.debris = new Debris(scene);
+    this.view.onMagDrop = (mag, matrix) => {
+      const m = mag.clone(true); matrix.decompose(m.position, m.quaternion, m.scale);
+      m.position.copy(this.view._toWorld(this.camera, m.position)); m.quaternion.premultiply(this.camera.quaternion);
+      m.traverse((o) => { if (o.isMesh) { o.frustumCulled = true; o.castShadow = true; } });
+      this.debris.add(m, _v.copy(this.player.vel).multiplyScalar(0.7).setY(-0.8), 8);
+    };
     this.fogVisRange = mapDef.env?.preset === 'night' ? 45 : 95;
     Audio.setReverb(mapDef.env?.preset === 'night' ? 0.35 : 0.2);
+    Audio.startAmbience(mapDef.ambience || (mapDef.env?.preset === 'night' ? 'night' : 'wind'), 0.45);
+    Audio.occluded = (p) => { const c = this.camera.position; return c.distanceToSquared(p) > 4 && !this.world.lineOfSight(c, p); };
 
     this.actors = [];
-    this.projectiles = [];
+    this.projectiles = []; this.drops = []; this.drums = [];
+    this.cam = { rec: 0, recYaw: 0, dip: 0, dipV: 0, roll: 0, punchX: 0, punchZ: 0, fov: this.settings.fov, step: 0, slide: 0 };
     this.pathQueue = [];
     this.time = 0;
     this.shakeAmt = 0;
@@ -66,10 +82,13 @@ export class Game {
     this.ended = false;
 
     this.mode = createMode(cfg.mode, this, cfg);
+    this.placeDrums();
+    this.streaks = new Streaks(this);
     this.mode.setup();
     this.player = this.actors.find((a) => a.isPlayer);
     this.view.setStyle(this.player.team === 'blue' || this.player.team === 'human' ? 'blue' : 'red');
     this.view.equip(this.player);
+    for (const s of Object.values(this.player.slots)) if (s) this.view.getGun(s.def.base || s.id, s.def.variant || 'default');   // no hitch on the first swap
     this.hud.startMatch(this);
     this.hud.buildMinimap(this.nav, this.meta.bounds);
 
@@ -86,9 +105,13 @@ export class Game {
     };
     addEventListener('resize', this._resize);
     this._resize();
+    // compile shaders and upload geometry behind the loading screen, then start the clock
+    this.view.root.visible = true;
+    for (const a of this.actors) if (a.model && !a.isPlayer) a.model.root.visible = true;
+    await this.renderer.post.warm(scene, this.camera, this.view);
+    if (!this.running) return;
+    this.clock.getDelta();
     this.renderer.setAnimationLoop(() => this.frame());
-    // warm-up render so shaders compile before the first real frame
-    this.renderer.compile(scene, this.camera);
     this.input.lock();
   }
 
@@ -109,6 +132,7 @@ export class Game {
       if (o.geometry) o.geometry.dispose();
     });
     this.env.dispose();
+    clearGI(); Audio.stopAmbience(); Audio.occluded = null;
     this.hud.endMatchCleanup();
   }
 
@@ -130,7 +154,6 @@ export class Game {
     const team = a.team === 'red' ? 'red' : a.team === 'blue' || a.team === 'human' ? 'blue' : a.id % 2 ? 'red' : 'blue';
     a.model = createSoldier({ team, variant: a.id % 4 });
     a.hitboxes = a.model.getHitboxes();
-    a.model.root.traverse((o) => { if (o.isMesh) o.castShadow = true; });
     a.model.root.visible = false;
     this.scene.add(a.model.root);
     a.heldKey = null;
@@ -141,7 +164,6 @@ export class Game {
     if (a.model) { this.scene.remove(a.model.root); a.model.dispose?.(); }
     a.model = createZombie({ kind, seed: a.id });
     a.hitboxes = a.model.getHitboxes();
-    a.model.root.traverse((o) => { if (o.isMesh) o.castShadow = true; });
     this.scene.add(a.model.root);
     a.heldKey = null;
   }
@@ -155,8 +177,7 @@ export class Game {
     if (a.heldGun) a.heldGun.removeFromParent();
     if (!w) { a.model.holdWeapon(null, 'none'); return; }
     const id = w.def.base || w.id;
-    const g = buildGun(id, { variant: w.def.variant || 'default' });
-    g.traverse((o) => { if (o.isMesh) { o.castShadow = true; } });
+    const g = buildGun(id, { variant: w.def.variant || 'default', lite: true });
     a.heldGun = g;
     const hold = w.def.cat === 'pistol' ? 'pistol' : w.def.cat === 'melee' ? 'melee' : w.def.cat === 'grenade' ? 'grenade' : 'rifle';
     a.model.holdWeapon(g, hold);
@@ -171,7 +192,7 @@ export class Game {
     a.recoil = 0; a.recoilYaw = 0; a.flashT = 0; a.spreadAdd = 0;
     a.protectT = this.mode.spawnProtect ?? 3;
     a.damageBy.clear();
-    a.onGround = true;
+    a.onGround = true; a.mantle = null; a.sliding = a.sprinting = false; a.ads = 0; a.adsHeld = false;
     if (!a.zombie) {
       a.setLoadout(a.loadout);
       if (this.cfg.mode === 'zombie' || this.cfg.mode === 'challenge') for (const k of ['primary', 'secondary']) if (a.slots[k]) a.slots[k].reserve = 999;
@@ -230,13 +251,19 @@ export class Game {
     target.model?.flinch?.(info.dir || _v.set(0, 0, 1));
     if (attacker?.isPlayer && attacker !== target) {
       this.hud.hitMarker(info.headshot, target.hp <= 0);
-      Audio.play(info.headshot ? 'headshot' : 'hitmarker', { volume: info.headshot ? 0.55 : 0.4 });
+      Audio.play(info.headshot ? 'headshot' : target.armor > 0 && !target.zombie && info.part === 'chest' ? 'armor_hit' : 'hitmarker', { volume: info.headshot ? 0.5 : 0.4 });
+      if (target.hp <= 0) Audio.play('kill_confirm', { volume: 0.5, delay: 0.03 });
+      this.hud.damageNumber?.(info.point || target.eye, dealt, info.headshot, target.hp <= 0);
       if (target.zombie) this.hud.showTargetHp(target);
     }
     if (target.isPlayer) {
       if (attacker && attacker !== target) this.hud.damageFrom(attacker.pos, this.player);
       this.hud.hurtFlash(dealt);
       this.shakeAmt = Math.max(this.shakeAmt, Math.min(0.6, dealt / 60));
+      if (info.dir) {                                        // the hit turns the head away from the shot
+        const side = info.dir.x * Math.cos(target.yaw) - info.dir.z * Math.sin(target.yaw), k = Math.min(1, dealt / 45);
+        this.cam.punchZ += side * 0.09 * k; this.cam.punchX += 0.045 * k;
+      }
       Audio.play('hurt', { volume: 0.5 });
     } else if (dealt > 0 && Math.random() < 0.35) {
       Audio.play(target.zombie ? 'growl' : 'hurt', { variants: target.zombie ? 4 : undefined, pos: target.eye, volume: 0.6 });
@@ -249,13 +276,19 @@ export class Game {
     victim.alive = false;
     victim.deaths++;
     victim.streak = 0;
-    victim.scope = 0;
+    victim.scope = 0; victim.sprinting = victim.sliding = false; victim.mantle = null;
+    if (!victim.zombie) this.dropWeapon(victim);
     victim.respawnT = this.mode.respawnDelay?.(victim) ?? 5;
     if (victim.model) {
       victim.model.root.visible = true;
-      victim.model.die(info.dir || _v.set(0, 0, 1), !!info.headshot);
+      victim.model.root.position.copy(victim.pos); victim.model.root.rotation.y = victim.yaw;
+      const cat = weaponDef(info.weapon)?.cat, force = info.explosion ? 9 : cat === 'sniper' ? 6.5 : cat === 'shotgun' ? 6 : info.melee ? 3.5 : 3.2;
+      victim.model.die(info.dir || _v.set(0, 0, 1), !!info.headshot, {
+        world: this.world, velocity: victim.vel, point: info.point || null, up: info.explosion ? 4.5 : 0.4,
+        force: force * (victim.zombie === 'boss' ? 0.4 : victim.zombie === 'heavy' ? 0.6 : 1),
+      });
     }
-    if (victim.zombie) Audio.play('zdie', { pos: victim.eye, volume: 0.9 });
+    Audio.play(victim.zombie ? 'zdie' : 'die', { pos: victim.isPlayer ? null : victim.eye, volume: victim.zombie ? 0.9 : 0.6 });
     if (killer && killer !== victim) {
       killer.kills++;
       if (info.headshot) killer.headshots++;
@@ -273,7 +306,7 @@ export class Game {
       this.hud.showDeath(killer, info, victim.respawnT);
       Audio.play('heartbeat', { volume: 0.5 });
     }
-    // drop held gun visual (kept on the ragdoll)
+    if (this.streaksOn()) this.streaks.onKill(victim, killer, info);
     this.mode.onKill?.(victim, killer, info);
   }
 
@@ -293,9 +326,83 @@ export class Game {
     return new THREE.Vector3(p.x, p.y, p.z);
   }
 
+  // ---------------- world objects ----------------
+  // a handful of fuel drums next to walls, away from the spawns; same places every match on a given map
+  placeDrums() {
+    const n = this.mode.noDrums ? 0 : this.mapDef.drums ?? 9, r = rng(this.mapDef.id.length * 7919 + 13), spawns = Object.values(this.meta.spawns).flat(), placed = [];
+    for (let i = 0; i < 900 && placed.length < n; i++) {
+      const p = this.nav.randomPoint(r); if (!p) break;
+      if (spawns.some((q) => Math.hypot(q[0] - p.x, q[2] - p.z) < 6) || placed.some((q) => Math.hypot(q.x - p.x, q.z - p.z) < 11)) continue;
+      const walls = [[1, 0], [-1, 0], [0, 1], [0, -1]].filter(([dx, dz]) => this.world.raycast(_v.set(p.x, p.y + 0.6, p.z), _v2.set(dx, 0, dz), 0.85));
+      if (!walls.length || walls.length > 2) continue;    // tucked against a wall or into a corner
+      const [dx, dz] = walls[0];
+      if (this.world.raycast(_v.set(p.x, p.y + 0.6, p.z), _v2.set(-dx, 0, -dz), 2.4)) continue;                // but never where it would plug a passage
+      placed.push(p);
+      this.drums.push(new FuelDrum(this, p.x + dx * 0.12, p.y, p.z + dz * 0.12));
+    }
+  }
+  // support strikes only make sense where people respawn
+  streaksOn() { return ['tdm', 'ffa', 'conquest'].includes(this.cfg.mode); }
+  hitProp(prop, dmg, attacker, point, dir) { prop.hit(dmg, attacker, point, dir); }
+
+  explode(p, { radius = 7, damage = 120, owner = null, weapon = 'he', scale = 1, zombieMul = 8 } = {}) {
+    this.fx.explosion(p, scale, this.world);
+    Audio.play('explosion', { pos: p, volume: 1.4 * scale, ref: 9, maxDist: 260, rolloff: 0.6 });
+    for (const a of this.actors) {
+      if (!a.alive) continue;
+      const c = new THREE.Vector3(a.pos.x, a.pos.y + a.height * 0.5, a.pos.z), d = c.distanceTo(p);
+      if (d > radius || !this.world.lineOfSight(p.clone().setY(p.y + 0.2), c)) continue;
+      if (a !== owner && owner && !this.canDamage(owner, a)) continue;
+      const f = 1 - d / radius, dmg = damage * f * f + 10 * f, dir = c.clone().sub(p).normalize();
+      this.applyDamage(a, a.zombie ? dmg * zombieMul : dmg, owner, { weapon, headshot: false, dir, point: c, knock: 40 * f, explosion: true });
+    }
+    for (const q of this.drums) if (!q.dead && q.mesh.position.distanceTo(p) < radius * 0.8) { q.owner = owner || q.owner; q.burn = Math.max(0.08, 0.1 + Math.random() * 0.25); }
+    for (const a of this.actors) if (!a.alive && a.model?.ragdoll && a.pos.distanceTo(p) < radius + 2) a.model.ragdoll.kick(p, _v.copy(a.pos).sub(p).setY(2).normalize(), 9);
+    this.shake(p, 1.3 * scale);
+    const near = 1 - this.camera.position.distanceTo(p) / (radius * 1.7);
+    if (near > 0) Audio.concuss(Math.min(0.9, near), 1.8);
+  }
+
+  dropWeapon(a) {
+    const w = a.weapon && a.weapon.def.mag ? a.weapon : a.slots.primary || a.slots.secondary;
+    if (this.mode.noDrops || !w || !w.def.mag || (w.ammo <= 0 && w.reserve <= 0)) return;
+    if (this.drops.length > 14) this.drops.shift().remove();
+    const at = a.heldGun?.parent ? a.heldGun.getWorldPosition(new THREE.Vector3()) : a.eye.clone().setY(a.pos.y + 1.2);
+    if (a.heldGun) { a.heldGun.removeFromParent(); if (a.model.gun === a.heldGun) a.model.gun = null; a.heldGun = null; }
+    a.heldKey = 'dropped';
+    this.drops.push(new DroppedWeapon(this, w, at, _v.copy(a.vel).multiplyScalar(0.6).add(_v2.set((Math.random() - 0.5) * 1.6, 1.8, (Math.random() - 0.5) * 1.6))));
+  }
+
+  // nearest dropped gun the player is looking at
+  lookedAtDrop() {
+    const p = this.player, dir = p.aimDir(_fwd);
+    let best = null, bs = 0.86;
+    for (const d of this.drops) {
+      if (!d.rest) continue;
+      _v.copy(d.mesh.position).sub(p.eye);
+      const l = _v.length(); if (l > 2.6) continue;
+      const c = _v.dot(dir) / l;
+      if (c > bs) { bs = c; best = d; }
+    }
+    return best;
+  }
+  pickUp(drop) {
+    const p = this.player, slot = drop.state.def.slot, old = p.slots[slot];
+    p.slots[slot] = drop.state;
+    if (this.infiniteReserve(p)) drop.state.reserve = 999;
+    drop.remove();
+    if (old) this.drops.push(new DroppedWeapon(this, old, p.eye.clone().addScaledVector(p.aimDir(new THREE.Vector3()), 0.4), p.aimDir(new THREE.Vector3()).multiplyScalar(3).setY(1)));
+    p.cur = slot; p.switchT = 0.6; p.reloadT = 0; p.scope = 0; emit(p, 'draw');
+    Audio.play('pickup', { volume: 0.6 });
+    this.hud.toast(`拾取 ${drop.state.def.name}`);
+  }
+
+  // bullets cracking past make the view flinch slightly
+  suppress(k) { this.cam.punchX += (Math.random() - 0.5) * 0.012 * k; this.cam.punchZ += (Math.random() - 0.5) * 0.02 * k; }
+
   // ---------------- misc hooks ----------------
   muzzlePos(a) {
-    if (a.isPlayer && this.view.cur) return this.view.muzzleWorld(this.camera, new THREE.Vector3());
+    if (a.isPlayer && this.view.cur && !(a.weapon?.def.zoom && a.scopeReady)) return this.view.muzzleWorld(this.camera, new THREE.Vector3());
     const m = a.heldGun?.userData.anchors?.muzzle;
     if (m) return m.getWorldPosition(new THREE.Vector3());
     return a.eye.clone();
@@ -401,9 +508,14 @@ export class Game {
     // ---- projectiles ----
     for (const pr of this.projectiles) pr.update(dt);
     this.projectiles = this.projectiles.filter((x) => !x.dead);
+    for (const d of this.drops) d.update(dt);
+    this.drops = this.drops.filter((x) => !x.dead);
+    for (const d of this.drums) d.update(dt);
+    this.debris.update(dt, this.world);
 
     // ---- mode ----
     this.mode.update(dt);
+    this.streaks.update(dt);
 
     // ---- animate models ----
     for (const a of this.actors) this.animateActor(a, dt);
@@ -424,7 +536,7 @@ export class Game {
     }
     if (this.mode.frozen?.(p)) { p.move(dt, _v.set(0, 0, 0), false, this.world); return; }
     // look
-    const zoom = p.scope && p.weapon?.def.zoom ? p.weapon.def.zoom[p.scope - 1] : 1;
+    const zoom = p.scope && p.weapon?.def.zoom ? p.weapon.def.zoom[p.scope - 1] : 1 + (p.ads || 0) * 0.3;
     const sens = s.sensitivity * 0.0022 / (zoom > 1 ? zoom * 0.8 : 1);
     p.yaw -= inp.mouse.dx * sens;
     p.pitch = THREE.MathUtils.clamp(p.pitch - inp.mouse.dy * sens * (s.invertY ? -1 : 1), -1.45, 1.45);
@@ -437,10 +549,26 @@ export class Game {
     const c = Math.cos(p.yaw), sn = Math.sin(p.yaw);
     _v.set(fx * c + fz * sn, 0, -fx * sn + fz * c);
     if (_v.lengthSq() > 0) _v.normalize();
-    p.wantCrouch = inp.down('ControlLeft') || inp.down('KeyC');
-    p.walking = inp.down('ShiftLeft');
-    p.move(dt, _v, inp.down('Space'), this.world);
-    if (p.jumped) { p.jumped = false; }
+    const wantC = inp.down('ControlLeft') || inp.down('KeyC'), hitC = inp.hit('ControlLeft') || inp.hit('KeyC');
+    // sprint: double-tap W (or Shift, depending on the setting); it needs forward motion and free hands
+    const shift = inp.down('ShiftLeft'), shiftRuns = s.shiftMode === 'sprint';
+    if (inp.hit('KeyW')) { if (this.time - (this._tapW || -9) < 0.28) this._runTap = true; this._tapW = this.time; }
+    if (!inp.down('KeyW')) this._runTap = false;
+    p.sprinting = !p.zombie && fz < 0 && p.crouch < 0.3 && !p.adsHeld && !p.scope && p.reloadT <= 0 && !inp.mouse.left && !p.sliding && ((shiftRuns && shift) || this._runTap) && (p.onGround || p.sprinting);
+    p.walking = shiftRuns ? inp.down('AltLeft') : shift && !this._runTap;
+    p.slideCd = Math.max(0, (p.slideCd || 0) - dt);
+    if (hitC && p.onGround && !p.zombie && p.moveSpeed > 5.4 && p.slideCd <= 0 && (p.sprinting || this._wasSprint > 0)) {
+      p.sliding = true; p.slideT = 0.8; p.slideCd = 1.3; p.slideDir.set(p.vel.x, 0, p.vel.z).normalize(); p.sprinting = false;
+      Audio.play('slide', { volume: 0.55 });
+    }
+    this._wasSprint = p.sprinting ? 0.15 : Math.max(0, (this._wasSprint || 0) - dt);
+    if (p.sliding && !wantC && p.slideT < 0.45) p.sliding = false;
+    p.wantCrouch = wantC || p.sliding;
+    const jumpKey = inp.down('Space');
+    if ((inp.hit('Space') || (jumpKey && !p.onGround)) && fz < 0 && p.tryMantle(_v2.set(-sn, 0, -c), this.world)) { Audio.play('mantle', { volume: 0.6 }); this.view.drawT = 0.75; }
+    p.move(dt, _v, jumpKey, this.world);
+    if (p.jumped) { p.jumped = false; Audio.play('cloth', { volume: 0.4 }); }
+    if (p.landed) { this.cam.dipV -= p.landed * 1.5; Audio.play('jump_land', { volume: 0.25 + p.landed * 0.4 }); }
     // weapon input
     if (!p.zombie) {
       if (inp.hit('Digit1')) switchWeapon(p, 'primary');
@@ -458,6 +586,11 @@ export class Game {
     winput.fire = inp.mouse.left; winput.fire2 = inp.mouse.right;
     winput.firePressed = inp.mouse.leftPressed; winput.fire2Pressed = inp.mouse.rightPressed;
     winput.reload = inp.hit('KeyR');
+    p.adsHeld = !p.zombie && !!p.weapon?.def.mag && !p.weapon.def.zoom && (s.adsToggle ? (this._adsOn = inp.mouse.rightPressed ? !this._adsOn : this._adsOn && !p.sprinting && p.switchT <= 0) : inp.mouse.right);
+    if (!p.zombie && inp.hit('KeyF')) emit(p, 'inspect');
+    this.drop = p.zombie || this.mode.noDrops ? null : this.lookedAtDrop();
+    if (this.drop && inp.hit('KeyE') && !this.mode.usingE?.(p)) this.pickUp(this.drop);
+    if (!p.zombie && this.streaksOn() && (inp.hit('KeyG') || inp.hit('Digit5'))) this.streaks.use(p);
     if (p.flashT > 2.5) { /* blinded: still can shoot */ }
     const before = p.cur;
     updateWeapon(this, p, dt, winput);
@@ -465,7 +598,7 @@ export class Game {
     this.mode.playerUse?.(p, inp.down('KeyE'), dt);
     // footsteps
     if (p.onGround && p.moveSpeed > 2.2 && !p.walking && p.crouch < 0.5) {
-      if (p.stepDist - (p.lastStep || 0) > 2.1) { p.lastStep = p.stepDist; Audio.step(p.groundMat, null, true, 0.4); }
+      if (p.stepDist - (p.lastStep || 0) > (p.sprinting ? 2.5 : 2.05) && !p.sliding) { Audio.play('rattle', { volume: p.sprinting ? 0.14 : 0.05 }); p.lastStep = p.stepDist; Audio.step(p.groundMat, null, true, 0.4); }
     }
   }
 
@@ -490,12 +623,14 @@ export class Game {
     if (!a.isPlayer && a.heldKey !== (a.weapon ? a.weapon.id : 'none')) this.updateHeldWeapon(a);
     m.root.position.copy(a.pos);
     if (a.alive) m.root.rotation.y = a.yaw;
+    if (!a.alive && m.ragdoll?.asleep) return;
     // skip animation work for far invisible actors
-    const far = a.pos.distanceToSquared(this.camera.position) > 90 * 90;
+    const d2 = a.pos.distanceToSquared(this.camera.position), far = d2 > 90 * 90;
+    m.setDistance(Math.sqrt(d2) * (this.camera.fov / 72));
     if (!far || !a.alive) {
       const st = this._st || (this._st = {});
       st.speed = a.moveSpeed; st.moveX = a.localMove.x; st.moveZ = a.localMove.z;
-      st.crouch = a.crouch > 0.5; st.airborne = !a.onGround; st.pitch = a.pitch + THREE.MathUtils.degToRad(a.recoil * 0.5);
+      st.crouch = a.crouch > 0.5; st.airborne = !a.onGround && !a.mantle; st.pitch = a.pitch + THREE.MathUtils.degToRad(a.recoil * 0.5);
       st.firing = firing; st.reloading = reloading; st.alive = a.alive;
       m.update(dt, st);
       m.root.updateMatrixWorld(true);
@@ -526,46 +661,77 @@ export class Game {
     }
   }
 
+  // eye position, head movement and the feel of recoil, hits and landings
+  placeCamera(p, dt) {
+    const cam = this.camera, C = this.cam, k = (r) => 1 - Math.exp(-dt * r);
+    const ads = p.weapon?.def.zoom ? (p.scope ? 1 : 0) : p.ads || 0;
+    // the view follows part of the recoil from the hip and all of it down the sights, smoothed so shots push instead of snapping
+    const f = THREE.MathUtils.lerp(0.4, 1, ads);
+    C.rec += (p.recoil * f - C.rec) * k(26); C.recYaw += (p.recoilYaw * f - C.recYaw) * k(22);
+    C.dipV += (-C.dip * 130 - C.dipV * 13) * dt; C.dip += C.dipV * dt;
+    C.punchX *= 1 - k(8); C.punchZ *= 1 - k(7);
+    C.slide += ((p.sliding ? 1 : 0) - C.slide) * k(9);
+    const moving = Math.min(1, p.moveSpeed / 5) * (p.onGround && !p.sliding ? 1 : 0), run = p.sprinting ? 1 : 0;
+    C.step += (moving - C.step) * k(8);
+    const ph = p.stepDist * 1.55, bob = (1 - ads * 0.85) * (this.settings.bob ?? 1), side = Math.cos(p.yaw), fwd = -Math.sin(p.yaw);
+    const bx = Math.sin(ph) * 0.016 * C.step * bob * (1 + run), by = -Math.abs(Math.cos(ph)) * 0.022 * C.step * bob * (1 + run * 0.8);
+    C.roll += ((-p.localMove.x * 0.011 * moving + C.slide * 0.055 + (p.mantle ? 0.05 : 0)) - C.roll) * k(8);
+    cam.position.set(p.pos.x + side * bx, p.pos.y + p.eyeHeight + by + C.dip, p.pos.z + fwd * bx);
+    cam.rotation.set(
+      p.pitch + THREE.MathUtils.degToRad(C.rec) + C.punchX + C.dip * 0.25 + (p.mantle ? -0.12 * Math.sin(p.mantle.t / p.mantle.dur * Math.PI) : 0),
+      p.yaw + THREE.MathUtils.degToRad(C.recYaw),
+      C.roll + C.punchZ + Math.sin(ph) * 0.004 * C.step * bob * (1 + run * 2));
+  }
+
+  deathCamera(p, dt) {
+    const dc = this.deathCam, cam = this.camera, rag = p.model?.ragdoll;
+    const body = rag ? rag.p[1] : _v2.copy(p.pos).setY(p.pos.y + 0.6);
+    // pull back over the body, stop at walls, then turn to the killer
+    if (!dc.dir) { dc.dir = new THREE.Vector3(dc.killer ? p.pos.x - dc.killer.pos.x : Math.sin(p.yaw), 0, dc.killer ? p.pos.z - dc.killer.pos.z : Math.cos(p.yaw)).normalize().setY(0.62).normalize(); }
+    const u = Math.min(1, dc.t / 0.9), want = 0.4 + 2.6 * u * (2 - u), wall = this.world.raycast(body, dc.dir, want + 0.25);
+    _v.copy(body).addScaledVector(dc.dir, Math.max(0.25, wall ? wall.t - 0.25 : want));
+    cam.position.lerp(_v, 1 - Math.exp(-dt * 9));
+    const look = dc.killer && dc.t > 1.1 ? _v.copy(dc.killer.pos).setY(dc.killer.pos.y + 1.3) : body;
+    this._lookM ||= new THREE.Matrix4(); this._lookQ ||= new THREE.Quaternion();
+    this._lookQ.setFromRotationMatrix(this._lookM.lookAt(cam.position, look, UP));
+    cam.quaternion.slerp(this._lookQ, 1 - Math.exp(-dt * 6));
+  }
+
   render() {
-    const p = this.player, cam = this.camera;
+    const p = this.player, cam = this.camera, dt = this.lastDt || 0;
     if (p) {
-      if (p.alive || !this.deathCam) {
-        cam.position.set(p.pos.x, p.pos.y + p.eyeHeight, p.pos.z);
-        cam.rotation.set(p.pitch + THREE.MathUtils.degToRad(p.recoil * 0.35), p.yaw + THREE.MathUtils.degToRad(p.recoilYaw * 0.35), 0);
-      } else {
-        // death camera: drop to the floor, then look at the killer
-        const dc = this.deathCam, t = Math.min(1, dc.t / 0.8);
-        const ground = p.pos.y + 0.35;
-        cam.position.set(p.pos.x, THREE.MathUtils.lerp(p.pos.y + p.eyeHeight, ground, t * t), p.pos.z);
-        if (dc.killer && dc.t > 0.8) {
-          _v.copy(dc.killer.pos); _v.y += 1.4;
-          const m = new THREE.Matrix4().lookAt(cam.position, _v, UP);
-          const q = new THREE.Quaternion().setFromRotationMatrix(m);
-          cam.quaternion.slerp(q, 0.08);
-        } else cam.rotation.z = t * 0.5;
-      }
-      // shake
+      if (p.alive || !this.deathCam) this.placeCamera(p, dt);
+      else this.deathCamera(p, dt);
+      // trauma shake: smooth pseudo-random wobble instead of per-frame jitter
       if (this.shakeAmt > 0.001) {
-        cam.position.x += (Math.random() - 0.5) * this.shakeAmt * 0.08;
-        cam.position.y += (Math.random() - 0.5) * this.shakeAmt * 0.08;
-        this.shakeAmt *= 0.9;
+        const t = this.time * 31, s = this.shakeAmt * this.shakeAmt + this.shakeAmt * 0.3;
+        cam.rotateX(Math.sin(t * 1.13) * Math.cos(t * 0.71) * 0.028 * s); cam.rotateY(Math.sin(t * 0.93 + 2) * 0.024 * s); cam.rotateZ(Math.sin(t * 1.31 + 4) * 0.035 * s);
+        this.shakeAmt = Math.max(0, this.shakeAmt - dt * 1.7);
       }
-      // FOV / zoom
-      const zoom = p.alive && p.scope && p.weapon?.def.zoom ? p.weapon.def.zoom[p.scope - 1] : 1;
-      const fov = this.settings.fov / zoom;
-      if (Math.abs(cam.fov - fov) > 0.01) {
-        cam.fov = fov; cam.updateProjectionMatrix();
-        this.fx.add.mat.uniforms.scale.value = this.fx.alpha.mat.uniforms.scale.value = innerHeight / (2 * Math.tan(THREE.MathUtils.degToRad(fov) / 2));
+      // FOV: scope magnification, iron-sight zoom, sprint and slide stretch
+      const w = p.weapon?.def, scoped = p.alive && w?.zoom, base = this.settings.fov;
+      const zoom = scoped ? (p.scope && p.scopeReady ? w.zoom[p.scope - 1] : 1 + (p.ads || 0) * 0.25) : 1 + (p.alive ? p.ads || 0 : 0) * ((w?.adsZoom || 1.28) - 1);
+      const want = base / zoom + (p.alive ? (p.sprinting ? 5 : 0) + (p.sliding ? 8 : 0) : 0);
+      this.cam.fov = scoped && p.scope ? want : THREE.MathUtils.lerp(this.cam.fov, want, 1 - Math.exp(-dt * 14));
+      if (Math.abs(cam.fov - this.cam.fov) > 0.01) {
+        cam.fov = this.cam.fov; cam.updateProjectionMatrix();
+        this.fx.add.mat.uniforms.scale.value = this.fx.alpha.mat.uniforms.scale.value = innerHeight / (2 * Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2));
       }
+      cam.updateMatrixWorld();
       _fwd.set(0, 0, -1).applyQuaternion(cam.quaternion);
       _up.set(0, 1, 0).applyQuaternion(cam.quaternion);
       Audio.setListener(cam.position, _fwd, _up);
-      this.view.update(this.lastDt || 0, p, this.input.mouse.dx, this.input.mouse.dy, cam);
+      const V = this._viewEnv || (this._viewEnv = { dx: 0, dy: 0, camera: cam, wallDist: 9 });
+      V.dx = this.paused ? 0 : this.input.mouse.dx; V.dy = this.paused ? 0 : this.input.mouse.dy;
+      V.wallDist = p.alive ? this.world.raycast(p.eye, _fwd, 1.2)?.t ?? 9 : 9;
+      this.view.update(dt, p, V);
+      if (this.view.heat > 0.55 && p.alive && !this.paused && Math.random() < 0.5 && this.view.root.visible) this.fx.wisp(this.view.muzzleWorld(cam, _v2), this.view.heat);
       this.hud.update(this);
     }
     const post = this.renderer.post;
     post.autoExposure = true;
     post.lowHealth = p && p.alive && !p.isZombie ? THREE.MathUtils.clamp(1 - p.hp / (p.maxHp * 0.35), 0, 1) : 0;
+    post.aim = p?.alive && !p.weapon?.def.zoom ? p.ads || 0 : 0;
     post.render(this.scene, cam, p && p.alive && this.view.root.visible ? this.view : null);
   }
 

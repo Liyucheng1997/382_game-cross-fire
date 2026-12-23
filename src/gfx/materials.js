@@ -1,6 +1,7 @@
 // Shared, cached PBR materials. Maps, guns and characters should pull from here so the look stays coherent.
 import * as THREE from 'three';
 import * as T from './textures.js';
+import { enviro } from './enviro.js';
 
 const cache = new Map();
 function mat(key, fn) {
@@ -87,25 +88,25 @@ export const M = {
   eyeGlowYellow: () => mat('eyeGlowY', () => new THREE.MeshStandardMaterial({ color: 0xffdd00, emissive: 0xffcc00, emissiveIntensity: 4 })),
 
   // ---------- environment materials ----------
-  container: (color = '#2f5d8a', seed = 3) => mat(`cont${color}${seed}`, () => new THREE.MeshStandardMaterial({
+  container: (color = '#2f5d8a', seed = 3) => mat(`cont${color}${seed}`, () => enviro(new THREE.MeshStandardMaterial({
     map: T.paintedMetal(color, seed, 0.6), normalMap: T.corrugatedNormal(14), normalScale: new THREE.Vector2(1.4, 1.4),
     metalness: 0.55, roughness: 0.62, roughnessMap: T.noiseRoughness(seed + 30, 0.6, 0.2),
-  })),
-  hull: (color = '#3a3f45') => mat(`hull${color}`, () => new THREE.MeshStandardMaterial({
+  }), 'metal')),
+  hull: (color = '#3a3f45') => mat(`hull${color}`, () => enviro(new THREE.MeshStandardMaterial({
     map: T.paintedMetal(color, 9, 0.8), metalness: 0.5, roughness: 0.6, normalMap: T.microNormal(27, 1), normalScale: new THREE.Vector2(0.4, 0.4),
-  })),
-  paintedSteel: (color = '#6e7276', rust = 0.4) => mat(`ps${color}${rust}`, () => new THREE.MeshStandardMaterial({
+  }), 'metal')),
+  paintedSteel: (color = '#6e7276', rust = 0.4) => mat(`ps${color}${rust}`, () => enviro(new THREE.MeshStandardMaterial({
     map: T.paintedMetal(color, 17, rust), metalness: 0.45, roughness: 0.6,
-  })),
-  deckPlate: () => mat('deckPlate', () => new THREE.MeshStandardMaterial({ map: T.diamondPlate(61), metalness: 0.7, roughness: 0.45 })),
-  deckWood: () => mat('deckWood', () => new THREE.MeshStandardMaterial({ map: T.planks(52, '#7d6243', 8), roughness: 0.8 })),
-  crate: () => mat('crate', () => new THREE.MeshStandardMaterial({ map: T.planks(53, '#9a7a4a', 5), roughness: 0.82 })),
-  concrete: (tint = '#8d8a84') => mat(`conc${tint}`, () => new THREE.MeshStandardMaterial({ map: T.concrete(21, tint), roughness: 0.92, normalMap: T.microNormal(28, 2), normalScale: new THREE.Vector2(0.6, 0.6) })),
-  plaster: (tint = '#cdb48a') => mat(`pl${tint}`, () => new THREE.MeshStandardMaterial({ map: T.plaster(31, tint), roughness: 0.95, normalMap: T.microNormal(29, 2.5), normalScale: new THREE.Vector2(0.7, 0.7) })),
-  sand: () => mat('sand', () => new THREE.MeshStandardMaterial({ map: T.sand(41), roughness: 1, normalMap: T.microNormal(30, 3), normalScale: new THREE.Vector2(0.8, 0.8) })),
-  brick: (tint = '#7a3b2a') => mat(`brick${tint}`, () => new THREE.MeshStandardMaterial({ map: T.brick(71, tint), roughness: 0.9, normalMap: T.brickNormal(), normalScale: new THREE.Vector2(1, 1) })),
-  hazard: () => mat('hazard', () => new THREE.MeshStandardMaterial({ map: T.hazard(), roughness: 0.7, metalness: 0.2 })),
-  rust: () => mat('rust', () => new THREE.MeshStandardMaterial({ map: T.paintedMetal('#6a3a1e', 41, 1), roughness: 0.9, metalness: 0.3 })),
+  }), 'metal')),
+  deckPlate: () => mat('deckPlate', () => enviro(new THREE.MeshStandardMaterial({ map: T.diamondPlate(61), metalness: 0.7, roughness: 0.45 }), 'metal')),
+  deckWood: () => mat('deckWood', () => enviro(new THREE.MeshStandardMaterial({ map: T.planks(52, '#7d6243', 8), roughness: 0.8 }), 'wood')),
+  crate: () => mat('crate', () => enviro(new THREE.MeshStandardMaterial({ map: T.planks(53, '#9a7a4a', 5), roughness: 0.82 }), 'wood')),
+  concrete: (tint = '#8d8a84') => mat(`conc${tint}`, () => enviro(new THREE.MeshStandardMaterial({ map: T.concrete(21, tint), roughness: 0.92, normalMap: T.microNormal(28, 2), normalScale: new THREE.Vector2(0.6, 0.6) }), 'concrete')),
+  plaster: (tint = '#cdb48a') => mat(`pl${tint}`, () => enviro(new THREE.MeshStandardMaterial({ map: T.plaster(31, tint), roughness: 0.95, normalMap: T.microNormal(29, 2.5), normalScale: new THREE.Vector2(0.7, 0.7) }), 'plaster')),
+  sand: () => mat('sand', () => enviro(new THREE.MeshStandardMaterial({ map: T.sand(41), roughness: 1, normalMap: T.microNormal(30, 3), normalScale: new THREE.Vector2(0.8, 0.8) }), 'sand')),
+  brick: (tint = '#7a3b2a') => mat(`brick${tint}`, () => enviro(new THREE.MeshStandardMaterial({ map: T.brick(71, tint), roughness: 0.9, normalMap: T.brickNormal(), normalScale: new THREE.Vector2(1, 1) }), 'brick')),
+  hazard: () => mat('hazard', () => enviro(new THREE.MeshStandardMaterial({ map: T.hazard(), roughness: 0.7, metalness: 0.2 }), 'concrete')),
+  rust: () => mat('rust', () => enviro(new THREE.MeshStandardMaterial({ map: T.paintedMetal('#6a3a1e', 41, 1), roughness: 0.9, metalness: 0.3 }), 'metal')),
   glass: () => mat('glass', () => new THREE.MeshPhysicalMaterial({ color: 0x9fc4d8, metalness: 0, roughness: 0.05, transparent: true, opacity: 0.35, envMapIntensity: 1.5 })),
   rope: () => mat('rope', () => new THREE.MeshStandardMaterial({ color: 0x8f7a55, roughness: 1 })),
   lampOn: () => mat('lampOn', () => new THREE.MeshStandardMaterial({ color: 0xfff2cc, emissive: 0xffdd99, emissiveIntensity: 3 })),
@@ -113,7 +114,7 @@ export const M = {
   black: () => mat('black', () => new THREE.MeshStandardMaterial({ color: 0x0b0b0b, roughness: 0.8 })),
   white: () => mat('white', () => new THREE.MeshStandardMaterial({ color: 0xe8e8e8, roughness: 0.6 })),
   foliage: () => mat('foliage', () => new THREE.MeshStandardMaterial({ color: 0x3f5a2a, roughness: 0.9 })),
-  asphalt: () => mat('asphalt', () => new THREE.MeshStandardMaterial({ map: T.concrete(33, '#45464a'), roughness: 0.95 })),
+  asphalt: () => mat('asphalt', () => enviro(new THREE.MeshStandardMaterial({ map: T.concrete(33, '#45464a'), roughness: 0.95 }), 'concrete')),
 };
 
 // Simple colour material helper for one-off parts

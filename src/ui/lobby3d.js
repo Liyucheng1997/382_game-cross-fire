@@ -49,7 +49,6 @@ export class Lobby3D {
   setSoldier(team, primary, variant = 'default') {
     if (this.soldier) this.scene.remove(this.soldier.root);
     this.soldier = createSoldier({ team, variant: 1 });
-    this.soldier.root.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
     const g = buildGun(primary, { variant });
     g.traverse((o) => { if (o.isMesh) o.castShadow = true; });
     this.soldier.holdWeapon(g, 'rifle');

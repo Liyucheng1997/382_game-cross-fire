@@ -485,22 +485,47 @@ export function muzzleFlash() {
 
 export function bulletHole() {
   return cached('bhole', () => {
-    const size = 64, c = canvas(size), ctx = c.getContext('2d');
-    const g = ctx.createRadialGradient(32, 32, 0, 32, 32, 30);
-    g.addColorStop(0, 'rgba(0,0,0,1)'); g.addColorStop(0.18, 'rgba(10,10,10,0.95)'); g.addColorStop(0.3, 'rgba(40,35,30,0.6)'); g.addColorStop(1, 'rgba(40,35,30,0)');
+    const size = 128, c = canvas(size), ctx = c.getContext('2d'), r = rng(77);
+    // chipped, irregular crater: pale spall ring, dark throat, a few cracks
+    for (let i = 0; i < 46; i++) {
+      const a = r() * 6.28, d = 14 + r() * 26;
+      ctx.fillStyle = `rgba(${150 + r() * 60},${145 + r() * 55},${135 + r() * 50},${0.10 + r() * 0.2})`;
+      ctx.beginPath(); ctx.arc(64 + Math.cos(a) * d, 64 + Math.sin(a) * d, 2 + r() * 9, 0, 6.28); ctx.fill();
+    }
+    ctx.strokeStyle = 'rgba(15,12,10,0.55)';
+    for (let i = 0; i < 9; i++) {
+      const a = r() * 6.28, l = 20 + r() * 34; let x = 64, y = 64; ctx.lineWidth = 1 + r() * 1.4;
+      ctx.beginPath(); ctx.moveTo(x, y); for (let k = 0; k < 4; k++) { x += Math.cos(a + (r() - 0.5) * 0.9) * l / 4; y += Math.sin(a + (r() - 0.5) * 0.9) * l / 4; ctx.lineTo(x, y); } ctx.stroke();
+    }
+    const g = ctx.createRadialGradient(64, 64, 0, 64, 64, 30);
+    g.addColorStop(0, 'rgba(0,0,0,1)'); g.addColorStop(0.42, 'rgba(6,5,5,0.98)'); g.addColorStop(0.6, 'rgba(38,33,28,0.7)'); g.addColorStop(1, 'rgba(40,35,30,0)');
     ctx.fillStyle = g; ctx.fillRect(0, 0, size, size);
+    return finish(c);
+  });
+}
+
+// soot star left by an explosion
+export function scorch() {
+  return cached('scorch', () => {
+    const size = 256, c = canvas(size), ctx = c.getContext('2d'), r = rng(31);
+    const g = ctx.createRadialGradient(128, 128, 0, 128, 128, 120);
+    g.addColorStop(0, 'rgba(8,7,6,0.95)'); g.addColorStop(0.4, 'rgba(14,12,10,0.72)'); g.addColorStop(1, 'rgba(20,17,14,0)');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, size, size);
+    for (let i = 0; i < 90; i++) {
+      const a = r() * 6.28, l = 50 + r() * 74, w = 0.02 + r() * 0.06;
+      const q = ctx.createRadialGradient(128, 128, 10, 128, 128, l); q.addColorStop(0, 'rgba(8,7,6,0.35)'); q.addColorStop(1, 'rgba(8,7,6,0)');
+      ctx.fillStyle = q; ctx.beginPath(); ctx.moveTo(128, 128); ctx.arc(128, 128, l, a, a + w); ctx.closePath(); ctx.fill();
+    }
     return finish(c);
   });
 }
 
 export function bloodSplat(seed = 5) {
   return cached(`blood${seed}`, () => {
-    const size = 128, c = canvas(size), ctx = c.getContext('2d'), r = rng(seed);
-    ctx.fillStyle = 'rgba(110,0,0,0.9)';
-    for (let i = 0; i < 18; i++) {
-      const a = r() * Math.PI * 2, d = r() * 40, rad = 3 + r() * 14;
-      ctx.beginPath(); ctx.arc(64 + Math.cos(a) * d, 64 + Math.sin(a) * d, rad * (1 - d / 60), 0, Math.PI * 2); ctx.fill();
-    }
+    const size = 256, c = canvas(size), ctx = c.getContext('2d'), r = rng(seed);
+    const blob = (x, y, rad, a) => { const g = ctx.createRadialGradient(x, y, 0, x, y, rad); g.addColorStop(0, `rgba(74,3,2,${a})`); g.addColorStop(0.72, `rgba(58,2,2,${a})`); g.addColorStop(1, 'rgba(50,0,0,0)'); ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, y, rad, 0, 6.28); ctx.fill(); };
+    for (let i = 0; i < 26; i++) { const a = r() * 6.28, d = r() ** 1.6 * 58; blob(128 + Math.cos(a) * d, 128 + Math.sin(a) * d, 10 + r() * 24 * (1 - d / 80), 0.92); }
+    for (let i = 0; i < 80; i++) { const a = r() * 6.28, d = 45 + r() * 78; blob(128 + Math.cos(a) * d, 128 + Math.sin(a) * d, 1.2 + r() * 5 * (1 - d / 140), 0.9); }
     return finish(c);
   });
 }

@@ -1130,7 +1130,7 @@ export default {
   desc: '远洋货轮甲板上的近距离团队战：集装箱迷宫、两侧走道与船首船尾高台。',
   modes: ['tdm', 'ffa', 'zombie', 'challenge'],
   env: {
-    preset: 'dusk',
+    preset: 'dusk', wet: 0.75,
     sunDir: [-0.8, 0.33, 0.2], sunIntensity: 3.3, sunColor: 0xffb676,
     hemiSky: 0xa9b3d6, hemiGround: 0x6a5644, hemiIntensity: 1.2,
     fogColor: 0xd8bea0, fogDensity: 0.0024, turbidity: 8, rayleigh: 2.4, exposure: 0.9,

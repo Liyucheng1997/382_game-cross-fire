@@ -3,6 +3,9 @@
 Browser FPS inspired by CrossFire, built with three.js 0.170 + Vite, **everything procedural** (no image/model assets).
 Run `npm run dev`, open `http://localhost:5173/preview.html?...` to view models (see `src/preview.js` header for query params).
 
+> 2026-12 更新：枪械、人物、手臂现在统一用 `gfx/surface.js` 材质并合并网格，`buildGun(id, { variant, lite })` 的 `lite` 给其他玩家手里的枪用；
+> `CharacterModel` 是蒙皮网格，新增 `setDistance(d)`、`addWound(bone, point)`、`die(dir, head, phys)`。下文中按零件数量的预算说明已不适用，接口签名仍然有效。
+
 Global conventions
 - Units: metres. +Y up. **Forward is -Z** for every model (guns, characters), matching the three.js camera.
 - Import three as `import * as THREE from 'three'`. Use materials from `src/gfx/materials.js` (`M.gunmetal()`, `M.wood()`, ...) and

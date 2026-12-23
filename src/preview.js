@@ -37,7 +37,7 @@ async function main() {
     if (q.get('fp')) { camera.position.set(...meta.spawns.red[0].slice(0, 3)); camera.position.y += 1.65; controls.target.copy(camera.position).add(new THREE.Vector3(0, 0, -1)); }
     updaters.push((dt, t) => mb.animated.forEach(a => a.update(dt, t)));
   } else {
-    setupEnvironment(scene, renderer, q.get('env') || 'day', {}, 10);
+    setupEnvironment(scene, renderer, q.get('env') || 'day', { sunDir: [-0.55, 0.75, -0.6] }, 10);
     const floor = new THREE.Mesh(new THREE.PlaneGeometry(40, 40), new THREE.MeshStandardMaterial({ color: 0x777777, roughness: 0.9 }));
     floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor);
     if (q.get('gun') || q.get('guns')) {
@@ -78,10 +78,12 @@ async function main() {
           });
         }
       });
-      camera.position.set(0, 1.6, 4.5); controls.target.set(0, 1, 0);
+      camera.position.set(0, 1.5, -4.5); controls.target.set(0, 1, 0);
       info.textContent = q.toString();
     }
   }
+  // ?cam=x,y,z,tx,ty,tz overrides the viewpoint
+  if (q.get('cam')) { const c = q.get('cam').split(',').map(Number); camera.position.set(c[0], c[1], c[2]); controls.target.set(c[3], c[4], c[5]); }
   controls.update();
 }
 

@@ -87,7 +87,8 @@ export class Effects {
     const trGeo = new THREE.CylinderGeometry(0.006, 0.006, 1, 4, 1, true);
     trGeo.rotateX(Math.PI / 2); trGeo.translate(0, 0, -0.5);
     this.trMat = new THREE.MeshBasicMaterial({ color: 0xffe9a0, transparent: true, opacity: 0.85, blending: THREE.AdditiveBlending, depthWrite: false });
-    this.trMat.color.multiplyScalar(2.5);   // HDR: hot enough to bloom
+    this.trMat.color.multiplyScalar(4);   // HDR: hot enough to bloom
+    this.scorch = [];
     for (let i = 0; i < 40; i++) {
       const m = new THREE.Mesh(trGeo, this.trMat); m.visible = false; m.frustumCulled = false;
       scene.add(m); this.tracers.push({ mesh: m, life: 0, from: new THREE.Vector3(), dir: new THREE.Vector3(), len: 0, travelled: 0 });
@@ -125,17 +126,37 @@ export class Effects {
     L.l.position.copy(pos); L.l.color.setHex(color); L.l.distance = dist; L.peak = intensity; L.life = life; L.max = life; L.l.intensity = intensity;
   }
 
-  muzzle(pos, dir, big = 1) {
+  // own = the local player, whose flash is drawn by the view model
+  muzzle(pos, dir, big = 1, own = false) {
+    this.flashLight(pos, 7 * big, 0.055, 0xffb565, 11);
+    if (own) { this.alpha.emit(pos.x, pos.y, pos.z, dir.x * 2.2, dir.y * 2.2 + 0.3, dir.z * 2.2, 0.45, 0.1, 0.62, 0.62, 0.62, 0.16 * big, -0.4, 3, 0.9); return; }
     const f = this.flashes[this.flI]; this.flI = (this.flI + 1) % this.flashes.length;
     f.s.position.copy(pos); f.s.scale.setScalar(0.35 * big); f.s.material.rotation = Math.random() * 6; f.s.visible = true; f.life = 0.04;
-    this.flashLight(pos, 4 * big, 0.05);
     for (let i = 0; i < 3; i++) this.alpha.emit(pos.x, pos.y, pos.z, dir.x * 1.5 + (Math.random() - 0.5), dir.y * 1.5 + Math.random() * 0.5, dir.z * 1.5 + (Math.random() - 0.5), 0.6, 0.25, 0.7, 0.7, 0.7, 0.25, -0.3, 2, 0.6);
   }
 
-  tracer(from, to, speed = 300) {
+  sparks(point, n, count = 8) {
+    for (let i = 0; i < count; i++) {
+      const v = this.rndDir(n, 0.75).multiplyScalar(3 + Math.random() * 7);
+      this.add.emit(point.x, point.y, point.z, v.x, v.y, v.z, 0.18 + Math.random() * 0.4, 0.035, 1, 0.72, 0.32, 1, 11, 1.2);
+    }
+  }
+  exitPuff(point, dir, mat) {
+    const c = mat === 'wood' ? [0.5, 0.37, 0.22] : [0.55, 0.53, 0.5];
+    for (let i = 0; i < 7; i++) { const v = this.rndDir(dir, 0.35).multiplyScalar(1.5 + Math.random() * 4); this.alpha.emit(point.x, point.y, point.z, v.x, v.y, v.z, 0.5 + Math.random() * 0.4, 0.07, c[0], c[1], c[2], 0.8, 5, 2, 0.4); }
+  }
+  flame(p, s = 1) {
+    const r = () => (Math.random() - 0.5) * 0.25 * s;
+    this.add.emit(p.x + r(), p.y, p.z + r(), r(), 1.6 + Math.random(), r(), 0.32 + Math.random() * 0.2, 0.34 * s, 1, 0.5, 0.14, 0.9, -1, 1, -0.3);
+    if (Math.random() < 0.5) this.alpha.emit(p.x + r(), p.y + 0.35, p.z + r(), r(), 1.3, r(), 1.6, 0.3 * s, 0.09, 0.085, 0.08, 0.5, -0.4, 0.6, 0.7);
+  }
+  // thin smoke curling off a hot barrel
+  wisp(p, k) { this.alpha.emit(p.x, p.y, p.z, (Math.random() - 0.5) * 0.08, 0.35 + Math.random() * 0.2, (Math.random() - 0.5) * 0.08, 0.9, 0.02, 0.75, 0.75, 0.77, 0.1 * k, -0.2, 1, 0.09); }
+
+  tracer(from, to, speed = 300, alpha = 1) {
     const t = this.tracers[this.trI]; this.trI = (this.trI + 1) % this.tracers.length;
     t.from.copy(from); t.dir.subVectors(to, from); t.len = t.dir.length(); t.dir.divideScalar(t.len || 1);
-    t.travelled = 0; t.speed = speed; t.life = 1; t.mesh.visible = true;
+    t.travelled = 0; t.speed = speed; t.fat = alpha; t.life = 1; t.mesh.visible = true;
   }
 
   impact(point, normal, mat = 'concrete') {
@@ -151,12 +172,12 @@ export class Effects {
     this.holes.instanceMatrix.needsUpdate = true;
     // sparks / dust
     if (mat === 'metal') {
-      for (let i = 0; i < 8; i++) {
-        const v = this.rndDir(n, 0.8).multiplyScalar(3 + Math.random() * 5);
-        this.add.emit(point.x, point.y, point.z, v.x, v.y, v.z, 0.25 + Math.random() * 0.3, 0.05, 1, 0.75, 0.35, 1, 9.8, 1);
-      }
+      this.sparks(point, n, 11);
+      this.flashLight(point, 1.1, 0.05, 0xffc070, 2.5);
     }
     const dust = mat === 'sand' ? [0.75, 0.62, 0.42] : mat === 'wood' ? [0.45, 0.33, 0.2] : mat === 'metal' ? [0.45, 0.45, 0.45] : [0.6, 0.58, 0.55];
+    // fast jet of dust along the normal, then a slow puff and chips
+    if (mat !== 'metal') for (let i = 0; i < 4; i++) { const s = 2.5 + i * 1.3; this.alpha.emit(point.x, point.y, point.z, n.x * s + (Math.random() - 0.5) * 0.5, n.y * s + (Math.random() - 0.5) * 0.5, n.z * s + (Math.random() - 0.5) * 0.5, 0.4, 0.07, dust[0] * 1.1, dust[1] * 1.1, dust[2] * 1.1, 0.6, 1.5, 5, 0.7); }
     for (let i = 0; i < 5; i++) {
       const v = this.rndDir(n, 0.5).multiplyScalar(0.5 + Math.random() * 1.5);
       this.alpha.emit(point.x, point.y, point.z, v.x, v.y, v.z, 0.6 + Math.random() * 0.6, 0.12 + Math.random() * 0.1, dust[0], dust[1], dust[2], 0.7, 0.5, 2, 0.5);
@@ -168,7 +189,9 @@ export class Effects {
   }
 
   bloodHit(point, dir, zombie = false, amount = 1) {
-    const c = zombie ? [0.25, 0.4, 0.08] : [0.45, 0.02, 0.02];
+    const c = zombie ? [0.3, 0.07, 0.04] : [0.42, 0.015, 0.012];
+    // fine mist hanging for a moment where the round struck
+    for (let i = 0; i < 4 * amount; i++) this.alpha.emit(point.x, point.y, point.z, dir.x * (1 + i * 0.7) + (Math.random() - 0.5) * 0.5, dir.y * (1 + i * 0.7) + 0.2, dir.z * (1 + i * 0.7) + (Math.random() - 0.5) * 0.5, 0.35 + Math.random() * 0.25, 0.12, c[0], c[1], c[2], 0.42, 0.6, 5, 0.9);
     for (let i = 0; i < 10 * amount; i++) {
       const v = this.rndDir(dir, 0.6).multiplyScalar(1 + Math.random() * 3);
       this.alpha.emit(point.x, point.y, point.z, v.x, v.y, v.z, 0.4 + Math.random() * 0.4, 0.05 + Math.random() * 0.07, c[0], c[1], c[2], 0.95, 9.8, 1);
@@ -188,11 +211,18 @@ export class Effects {
     this.blood.instanceMatrix.needsUpdate = true;
   }
 
-  explosion(pos, scale = 1) {
-    this.flashLight(pos, 60 * scale, 0.35, 0xffa040, 25);
+  explosion(pos, scale = 1, world = null) {
+    this.flashLight(pos, 130 * scale, 0.42, 0xffa048, 34);
+    // ground scorch, radial dust ring and lingering fires
+    const ground = world?.raycast(this._v.set(pos.x, pos.y + 0.3, pos.z).clone(), new THREE.Vector3(0, -1, 0), 3);
+    if (ground) {
+      this.scorchMark(ground.point, ground.normal, 3.1 * scale);
+      for (let i = 0; i < 34; i++) { const a = i / 34 * 6.28 + Math.random() * 0.2, s = 7 + Math.random() * 5; this.alpha.emit(pos.x + Math.cos(a) * 0.4, ground.point.y + 0.12, pos.z + Math.sin(a) * 0.4, Math.cos(a) * s, 0.5 + Math.random() * 0.8, Math.sin(a) * s, 1 + Math.random() * 0.8, 0.5, 0.42, 0.37, 0.31, 0.4, -0.1, 3.2, 1.5); }
+      for (let i = 0; i < 5; i++) { const a = Math.random() * 6.28, r = 0.4 + Math.random() * 1.6 * scale; this.scorch.push({ p: new THREE.Vector3(pos.x + Math.cos(a) * r, ground.point.y + 0.06, pos.z + Math.sin(a) * r), t: 1.5 + Math.random() * 3.5, e: 0 }); }
+    }
     for (let i = 0; i < 40 * scale; i++) {
       const v = new THREE.Vector3().randomDirection(); v.y = Math.abs(v.y) * 0.8 + 0.2; v.multiplyScalar(2 + Math.random() * 7 * scale);
-      this.add.emit(pos.x, pos.y + 0.2, pos.z, v.x, v.y, v.z, 0.3 + Math.random() * 0.4, 0.6 + Math.random() * 0.8 * scale, 1, 0.55 + Math.random() * 0.3, 0.15, 1, -1, 3, 3);
+      this.add.emit(pos.x, pos.y + 0.2, pos.z, v.x, v.y, v.z, 0.3 + Math.random() * 0.4, 0.6 + Math.random() * 0.8 * scale, 1, 0.4 + Math.random() * 0.22, 0.1, 0.8, -1, 3, 3);
     }
     for (let i = 0; i < 30 * scale; i++) {
       const v = new THREE.Vector3().randomDirection(); v.y = Math.abs(v.y); v.multiplyScalar(1 + Math.random() * 3 * scale);
@@ -202,6 +232,18 @@ export class Effects {
       const v = new THREE.Vector3().randomDirection(); v.y = Math.abs(v.y) + 0.3; v.multiplyScalar(5 + Math.random() * 9);
       this.add.emit(pos.x, pos.y + 0.2, pos.z, v.x, v.y, v.z, 0.8 + Math.random() * 0.6, 0.06, 1, 0.7, 0.3, 1, 9.8, 0.5);
     }
+  }
+
+  scorchMark(point, normal, size) {
+    if (!this.burns) {
+      const c = typeof document !== 'undefined' ? T.scorch() : null;
+      this.burns = new THREE.InstancedMesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshStandardMaterial({ map: c, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, roughness: 1 }), 24);
+      this.burns.count = 0; this.burns.frustumCulled = false; this.burns.receiveShadow = true; this.burnI = 0; this.scene.add(this.burns);
+    }
+    this._q.setFromUnitVectors(this._z, normal).multiply(new THREE.Quaternion().setFromAxisAngle(this._z, Math.random() * 6.28));
+    this._m.compose(this._v.copy(point).addScaledVector(normal, 0.008), this._q, this._s.set(size, size, size));
+    this.burns.setMatrixAt(this.burnI % 24, this._m); this.burnI++;
+    this.burns.count = Math.min(24, this.burnI); this.burns.instanceMatrix.needsUpdate = true;
   }
 
   flashbang(pos) {
@@ -246,6 +288,11 @@ export class Effects {
 
   update(dt, camera, world) {
     this.add.update(dt); this.alpha.update(dt);
+    for (let i = this.scorch.length - 1; i >= 0; i--) {
+      const f = this.scorch[i]; f.t -= dt; f.e -= dt;
+      if (f.e <= 0) { f.e = 0.05; this.flame(f.p, 0.5 * Math.min(1, f.t)); }
+      if (f.t <= 0) this.scorch.splice(i, 1);
+    }
     for (const t of this.tracers) {
       if (!t.mesh.visible) continue;
       t.travelled += t.speed * dt;
@@ -254,7 +301,8 @@ export class Effects {
       const head = Math.min(t.travelled, t.len), tail = Math.max(0, t.travelled - segLen);
       t.mesh.position.copy(t.from).addScaledVector(t.dir, head);
       t.mesh.lookAt(this._v.copy(t.from).addScaledVector(t.dir, head + 1));
-      t.mesh.scale.set(1, 1, Math.max(0.01, head - tail));
+      const fat = (t.fat || 1) * (1 + 0.02 * camera.position.distanceTo(t.mesh.position));
+      t.mesh.scale.set(fat, fat, Math.max(0.01, head - tail));
     }
     for (const f of this.flashes) if (f.s.visible) { f.life -= dt; if (f.life <= 0) f.s.visible = false; }
     for (const L of this.lights) if (L.life > 0) { L.life -= dt; L.l.intensity = Math.max(0, L.peak * (L.life / L.max)); }

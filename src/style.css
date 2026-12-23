@@ -135,9 +135,13 @@ button { font-family: var(--font); cursor: pointer; }
 #h-hit.show { animation: hit .25s ease-out; }
 #h-hit.head i { background: #ff4030; } #h-hit.kill i { background: #ff2010; width: 14px; }
 @keyframes hit { 0% { opacity: 1; transform: scale(1.3); } 100% { opacity: 0; transform: scale(1); } }
-#h-scope { display: none; position: absolute; inset: 0; background: radial-gradient(circle at center, transparent 0, transparent 37vh, rgba(0, 0, 0, .9) 37.3vh, #000 39vh); }
-#h-scope .sc-h { position: absolute; left: 0; right: 0; top: 50%; height: 1px; background: #000; }
-#h-scope .sc-v { position: absolute; top: 0; bottom: 0; left: 50%; width: 1px; background: #000; }
+#h-scope { display: none; position: absolute; inset: 0; --ex: 0px; --ey: 0px; background: radial-gradient(circle at center, transparent 0, transparent 41vh, rgba(0, 0, 0, .55) 42.4vh, #000 44vh); }
+#h-scope .reticle { position: absolute; left: 50%; top: 50%; width: 88vh; height: 88vh; transform: translate(-50%, -50%); }
+/* eye box: the dark crescent slides as the rifle moves */
+#h-scope .lens { position: absolute; inset: 0; background: radial-gradient(circle at calc(50% + var(--ex)) calc(50% + var(--ey)), transparent 33vh, rgba(0, 0, 0, .5) 41vh, #000 45vh); }
+#h-nums { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.dn { position: absolute; left: 0; top: 0; font: 700 19px/1 'Bahnschrift', 'DIN Alternate', 'Segoe UI', sans-serif; color: #fff; text-shadow: 0 0 3px rgba(0, 0, 0, .9), 0 1px 2px #000; will-change: transform; }
+.dn.head { color: #ffc53d; font-size: 25px; } .dn.kill { color: #ff5a3c; font-size: 27px; }
 #h-flash { position: absolute; inset: 0; background: #fff; opacity: 0; }
 #h-hurt { position: absolute; inset: 0; --hit: 0; --low: 0; background: radial-gradient(ellipse at center, transparent 45%, rgba(170, 0, 0, calc(var(--hit) + var(--low) * .6)) 100%); transition: background .1s; }
 #h-top { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); display: flex; align-items: stretch; gap: 3px; }
@@ -275,3 +279,21 @@ button { font-family: var(--font); cursor: pointer; }
 #h-results .btn.primary { display: block; margin: 20px auto 0; padding: 12px 60px; }
 #clicklock { position: fixed; inset: 0; z-index: 8; display: grid; place-items: center; background: rgba(0, 0, 0, .35); cursor: pointer; }
 #clicklock div { font-size: 22px; letter-spacing: 4px; padding: 14px 40px; background: rgba(0, 0, 0, .6); border: 1px solid var(--gold); }
+
+/* ---------- medals, objective markers, streak meter, daily missions ---------- */
+#h-medals { position: absolute; left: calc(50% + 90px); top: 46%; display: flex; flex-direction: column; align-items: flex-start; gap: 4px; pointer-events: none; }
+.medal { display: flex; gap: 10px; padding: 3px 14px; background: linear-gradient(90deg, transparent, rgba(8, 12, 18, .72) 18%, rgba(8, 12, 18, .72) 82%, transparent); color: #ffe2a0; font-size: 14px; letter-spacing: 1px; animation: medalIn .25s ease-out; transition: opacity .35s, transform .35s; }
+.medal span { color: #ffb020; font-weight: 700; } .medal.out { opacity: 0; transform: translateY(8px); }
+@keyframes medalIn { from { opacity: 0; transform: scale(1.35); } }
+#h-marks { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.mark { position: absolute; left: 0; top: 0; width: 34px; height: 34px; display: grid; place-items: center; border-radius: 50%; --c: #d8d8d0; background: conic-gradient(var(--s, #888) var(--p, 0%), rgba(10, 14, 20, .55) 0); }
+.mark::before { content: ''; position: absolute; inset: 4px; border-radius: 50%; background: rgba(12, 17, 24, .88); }
+.mark b { position: relative; color: var(--c); font-size: 16px; } .mark em { position: absolute; top: 36px; font: normal 11px/1 sans-serif; color: #dfe6ee; text-shadow: 0 0 3px #000; }
+.mark.red { --c: #ff6a58; } .mark.blue { --c: #5cbcff; } .mark[data-side=red] { --s: #ff4a38; } .mark[data-side=blue] { --s: #3da6ff; } .mark.hot { animation: hot .5s infinite alternate; }
+@keyframes hot { to { box-shadow: 0 0 16px 3px rgba(255, 210, 90, .85); } }
+#h-streak { position: absolute; right: 24px; bottom: 168px; display: flex; align-items: center; gap: 8px; color: #ffe2a0; font-size: 13px; text-shadow: 0 0 3px #000; }
+#h-streak .pips { display: flex; gap: 3px; } #h-streak i { width: 9px; height: 9px; transform: skewX(-14deg); background: rgba(255, 255, 255, .2); } #h-streak i.key { outline: 1px solid rgba(255, 190, 70, .8); } #h-streak i.on { background: #ffb020; }
+#h-streak b { padding: 1px 8px; background: #ffb020; color: #17120a; border-radius: 3px; }
+.daily { margin-top: 12px; } .daily > div { display: grid; grid-template-columns: 1fr 120px 56px 70px; gap: 12px; align-items: center; padding: 4px 0; font-size: 13px; color: #c8d0d8; }
+.daily i { height: 5px; background: linear-gradient(90deg, #f0a020 var(--w), rgba(255, 255, 255, .13) 0); } .daily b { text-align: right; } .daily em { font-style: normal; color: #ffb020; text-align: right; } .daily .done { opacity: .5; }
+.keys b { color: #ffc050; font-weight: 600; }

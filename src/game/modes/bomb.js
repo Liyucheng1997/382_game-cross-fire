@@ -1,7 +1,7 @@
 // 爆破模式: red (潜伏者) plants C4 at A or B, blue (保卫者) defends / defuses. Round based, no respawn.
 import * as THREE from 'three';
 import { BaseMode, TEAM_NAMES } from './base.js';
-import { Audio } from '../../audio.js';
+import { Audio } from '../../audio/index.js';
 import { M } from '../../gfx/materials.js';
 
 const PLANT_TIME = 3.2, DEFUSE_TIME = 6, BOMB_TIME = 40, ROUND_TIME = 120, FREEZE = 4;
@@ -172,6 +172,8 @@ export class BombMode extends BaseMode {
     }
   }
 
+  // E belongs to the bomb while the player can plant or defuse; otherwise it picks up weapons
+  usingE(p) { return (!this.planted && this.carrier === p && !!this.inSite(p)) || (this.planted && p.team === 'blue' && p.pos.distanceTo(this.c4.position) < 2.5); }
   playerUse(p, holding, dt) {
     if (this.phase !== 'live') return;
     this.useHint = null;

@@ -2,11 +2,13 @@
 import './style.css';
 import * as THREE from 'three';
 import { createRenderer } from './gfx/env.js';
-import { Audio } from './audio.js';
+import { Audio } from './audio/index.js';
 import { loadProfile, saveProfile, rankOf, RANKS } from './profile.js';
 import { HUD } from './ui/hud.js';
 import { Lobby3D } from './ui/lobby3d.js';
 import { Game } from './game/game.js';
+import { missions } from './data/missions.js';
+import { bakeAll, bakeFor, bake } from './models/bakery.js';
 import { MODES } from './game/modes/index.js';
 import { MAP_LIST } from './maps/index.js';
 import { WEAPONS, SKINS, weaponDef, CAT_NAMES, RARITY } from './data/weapons.js';
@@ -18,6 +20,7 @@ const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 class App {
   constructor() {
     this.profile = loadProfile();
+    Audio.prepare();
     this.canvas = $('#game');
     this.renderer = createRenderer(this.canvas);
     this.applyQuality();
@@ -28,7 +31,8 @@ class App {
     this.room = { mode: 'tdm', map: 'transport', botsPerTeam: 6, difficulty: this.profile.settings.difficulty || 'normal', limit: MODES.tdm.defLimit, time: 10, team: 'blue', allies: 3 };
     this.clock = new THREE.Clock();
     const pd = weaponDef(this.profile.loadout.primary) || weaponDef('ak47');
-    this.lobby3d.setSoldier('blue', pd.base, pd.variant);
+    // the lobby soldier appears as soon as its sculpt is ready; everything else bakes behind it
+    bake('soldier', { team: 'blue', variant: 1 }, true).then(() => { this.lobby3d.setSoldier('blue', pd.base, pd.variant); bakeAll(); });
     this.renderer.setAnimationLoop(() => this.lobbyFrame());
     addEventListener('resize', () => { if (!this.game) this.renderer.setSize(innerWidth, innerHeight); });
     // first interaction unlocks audio
@@ -104,7 +108,8 @@ class App {
 
   renderPlay(page) {
     const R = this.room;
-    const maps = MAP_LIST.filter((m) => m.modes.includes(R.mode));
+    // the two newer modes run on any map that supports team or free-for-all play
+    const needs = { conquest: 'tdm', arms: 'ffa' }[R.mode] || R.mode, maps = MAP_LIST.filter((m) => m.modes.includes(needs));
     if (!maps.find((m) => m.id === R.map)) R.map = maps[0]?.id;
     const M = MODES[R.mode];
     const opt = (k, list, fmt = (x) => x) => list.map((v) => `<button class="chip ${R[k] === v ? 'on' : ''}" data-k="${k}" data-v="${v}">${fmt(v)}</button>`).join('');
@@ -116,16 +121,17 @@ class App {
           <div class="maps">${maps.map((m) => `<button class="map-card ${R.map === m.id ? 'on' : ''} m-${m.id}" data-map="${m.id}"><b>${m.name}</b><span>${m.desc || ''}</span></button>`).join('')}</div>
           <h3>房间设置</h3>
           <div class="opts">
-            <div class="opt"><label>${R.mode === 'challenge' ? 'AI 队友' : R.mode === 'ffa' || R.mode === 'zombie' ? '玩家人数' : '每队人数'}</label>
-              <div>${R.mode === 'challenge' ? opt('allies', [0, 1, 2, 3]) : opt('botsPerTeam', [2, 3, 4, 5, 6, 8], (v) => R.mode === 'ffa' || R.mode === 'zombie' ? v * 2 : v)}</div></div>
+            <div class="opt"><label>${R.mode === 'challenge' ? 'AI 队友' : R.mode === 'ffa' || R.mode === 'arms' || R.mode === 'zombie' ? '玩家人数' : '每队人数'}</label>
+              <div>${R.mode === 'challenge' ? opt('allies', [0, 1, 2, 3]) : opt('botsPerTeam', [2, 3, 4, 5, 6, 8], (v) => R.mode === 'ffa' || R.mode === 'arms' || R.mode === 'zombie' ? v * 2 : v)}</div></div>
             <div class="opt"><label>AI 难度</label><div>${opt('difficulty', Object.keys(DIFFICULTY), (v) => DIFFICULTY[v].name)}</div></div>
             ${M.limits.length ? `<div class="opt"><label>${M.limitLabel}</label><div>${opt('limit', M.limits)}</div></div>` : ''}
-            ${R.mode === 'tdm' || R.mode === 'ffa' ? `<div class="opt"><label>时间(分钟)</label><div>${opt('time', [5, 10, 15, 20])}</div></div>` : ''}
-            ${R.mode === 'tdm' || R.mode === 'bomb' ? `<div class="opt"><label>阵营</label><div>${opt('team', ['red', 'blue'], (v) => (v === 'red' ? '潜伏者' : '保卫者'))}</div></div>` : ''}
+            ${['tdm', 'ffa', 'conquest', 'arms'].includes(R.mode) ? `<div class="opt"><label>时间(分钟)</label><div>${opt('time', [5, 10, 15, 20])}</div></div>` : ''}
+            ${['tdm', 'bomb', 'conquest'].includes(R.mode) ? `<div class="opt"><label>阵营</label><div>${opt('team', ['red', 'blue'], (v) => (v === 'red' ? '潜伏者' : '保卫者'))}</div></div>` : ''}
           </div>
           <div class="loadout-line">当前装备：${['primary', 'secondary', 'melee', 'grenade'].map((k) => `<span>${weaponDef(this.profile.loadout[k])?.name || '-'}</span>`).join('')}<button class="btn small" data-a="armory">更换</button></div>
           <button class="btn start" data-a="start">开 始 游 戏</button>
-          <div class="keys">WASD 移动 · 空格 跳 · Ctrl/C 蹲 · Shift 静步 · 左键 射击 · 右键 开镜/重击 · R 换弹 · 1-4 切枪 · Q 快切 · E 安放/拆除 · B 换装备 · Tab 计分板 · Esc 暂停</div>
+          <div class="keys">WASD 移动 · 空格 跳 · Ctrl/C 蹲 · Shift 静步 · <b>双击 W 冲刺</b> · <b>冲刺中下蹲 滑铲</b> · <b>对着矮墙按空格 翻越</b> · 左键 射击 · 右键 瞄准/开镜 · R 换弹 · F 检视 · E 拾取/安放 · G 连杀支援 · 1-4 切枪 · Q 快切 · B 换装备 · Tab 计分板</div>
+          <div class="daily"><h3>每日任务</h3>${missions(this.profile).map((m) => `<div class="${m.state.done ? 'done' : ''}"><span>${m.text}</span><i style="--w:${m.state.n / m.goal * 100}%"></i><b>${m.state.done ? '已完成' : `${m.state.n}/${m.goal}`}</b><em>${m.gp} GP</em></div>`).join('')}</div>
         </div>
       </div>`;
     $$('.card-mode', page).forEach((b) => b.onclick = () => {
@@ -216,11 +222,17 @@ class App {
       ${row('sensitivity', '鼠标灵敏度', 0.2, 3, 0.05)}${row('fov', '视野 FOV', 60, 95, 1)}${row('volume', '音量', 0, 1, 0.05)}
       <label class="set"><span>画质</span><div>${['low', 'medium', 'high'].map((q) => `<button class="chip ${st.quality === q ? 'on' : ''}" data-q="${q}">${{ low: '流畅', medium: '均衡', high: '高清' }[q]}</button>`).join('')}</div></label>
       <label class="set"><span>准星颜色</span><div>${['#3cff3c', '#ff3c3c', '#3cd0ff', '#ffe03c', '#ffffff'].map((c) => `<button class="chip col ${st.crosshair === c ? 'on' : ''}" data-c="${c}" style="--c:${c}"></button>`).join('')}</div></label>
+      <label class="set"><span>Shift 键</span><div>${[['walk', '静步'], ['sprint', '冲刺']].map(([k, n]) => `<button class="chip ${st.shiftMode === k ? 'on' : ''}" data-shift="${k}">${n}</button>`).join('')}</div></label>
+      <label class="set"><span>机瞄方式</span><div>${[[false, '按住'], [true, '切换']].map(([k, n]) => `<button class="chip ${!!st.adsToggle === k ? 'on' : ''}" data-ads="${k ? 1 : ''}">${n}</button>`).join('')}</div></label>
+      <label class="set"><span>伤害数字</span><div><button class="chip ${st.numbers !== false ? 'on' : ''}" data-num="1">${st.numbers !== false ? '开' : '关'}</button></div></label>
+      <label class="set"><span>镜头晃动</span><div>${[[1, '正常'], [0.4, '减弱'], [0, '关闭']].map(([k, n]) => `<button class="chip ${(st.bob ?? 1) === k ? 'on' : ''}" data-bob="${k}">${n}</button>`).join('')}</div></label>
       <label class="set"><span>反转Y轴</span><div><button class="chip ${st.invertY ? 'on' : ''}" data-inv="1">${st.invertY ? '开' : '关'}</button></div></label>
       <button class="btn" data-a="reset">重置存档</button></div>`;
     $$('input', page).forEach((i) => i.oninput = () => { st[i.dataset.k] = parseFloat(i.value); i.nextElementSibling.textContent = i.value; if (i.dataset.k === 'volume') Audio.setVolume(st.volume); saveProfile(this.profile); });
     $$('[data-q]', page).forEach((b) => b.onclick = () => { st.quality = b.dataset.q; saveProfile(this.profile); this.applyQuality(); this.renderSettings(page); });
     $$('[data-c]', page).forEach((b) => b.onclick = () => { st.crosshair = b.dataset.c; saveProfile(this.profile); this.renderSettings(page); });
+    const put = (sel, fn) => $$(sel, page).forEach((b) => b.onclick = () => { fn(b.dataset); saveProfile(this.profile); this.renderSettings(page); });
+    put('[data-shift]', (d) => { st.shiftMode = d.shift; }); put('[data-ads]', (d) => { st.adsToggle = !!d.ads; }); put('[data-num]', () => { st.numbers = st.numbers === false; }); put('[data-bob]', (d) => { st.bob = +d.bob; });
     $('[data-inv]', page).onclick = () => { st.invertY = !st.invertY; saveProfile(this.profile); this.renderSettings(page); };
     $('[data-a=reset]', page).onclick = () => { if (confirm('确定要重置存档吗？所有武器和战绩将清空。')) { localStorage.clear(); location.reload(); } };
   }
@@ -234,7 +246,7 @@ class App {
     $('#lobby').classList.add('hidden');
     $('#loading').classList.remove('hidden');
     $('#loading .lt').textContent = `正在载入 ${MAP_LIST.find((m) => m.id === R.map).name} · ${MODES[R.mode].name}`;
-    await new Promise((r) => setTimeout(r, 50));
+    await Promise.all([bakeFor(R.mode), new Promise((r) => setTimeout(r, 50))]);
     this.renderer.setAnimationLoop(null);
     this.lobby3d.active = false;
     try {
@@ -274,3 +286,4 @@ class App {
 }
 
 window.app = new App();
+if (import.meta.env.DEV && new URLSearchParams(location.search).has('debug')) import('./debug.js').then((m) => m.installDebug(window.app));

@@ -2,7 +2,7 @@
 // Humans win by surviving the round; the last survivor becomes the 英雄 (hero).
 import * as THREE from 'three';
 import { BaseMode } from './base.js';
-import { Audio } from '../../audio.js';
+import { Audio } from '../../audio/index.js';
 import { pickNames } from '../../data/names.js';
 
 const COUNTDOWN = 20, ROUND_TIME = 180;

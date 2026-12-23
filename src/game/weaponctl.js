@@ -2,10 +2,20 @@
 // Emits string events on actor.events for the viewmodel / third-person model / audio to consume.
 import * as THREE from 'three';
 import { fireGun, melee } from './combat.js';
-import { Audio } from '../audio.js';
+import { Audio } from '../audio/index.js';
 import { Grenade } from './projectiles.js';
 
 const DRAW_TIME = { rifle: 0.7, smg: 0.6, sniper: 0.9, shotgun: 0.75, mg: 1.0, pistol: 0.45, melee: 0.35, grenade: 0.5 };
+
+// Learnable spray pattern: every weapon climbs first, then weaves sideways with its own rhythm; a little noise on top.
+function recoilStep(d, n) {
+  let h = 0;
+  for (const c of d.base || d.id) h = (h * 31 + c.charCodeAt(0)) % 997;
+  const phase = h / 997 * 6.28, freq = 0.38 + (h % 7) * 0.035;
+  const up = d.recoilV * (n < 3 ? 0.85 : n < 9 ? 1.18 : 0.62);
+  const weave = d.auto ? Math.sin(n * freq + phase) * Math.min(1, n / 7) * 1.35 : 0;
+  return [up * (0.92 + Math.random() * 0.16), (weave + (Math.random() - 0.5) * 0.55) * d.recoilH];
+}
 
 export function emit(a, ev) { (a.events || (a.events = [])).push(ev); }
 
@@ -17,7 +27,7 @@ export function switchWeapon(a, slot) {
   a.cur = slot;
   a.switchT = DRAW_TIME[a.weapon.def.cat] ?? 0.6;
   a.reloadT = 0; a.scope = 0; a.boltT = 0; a.pendingMelee = null; a.grenadeCook = 0;
-  a.burst = 0; a.reloadingShells = false;
+  a.burst = 0; a.reloadingShells = false; a.adsHeld = false;
   emit(a, 'draw');
   if (a.isPlayer) Audio.play('draw', { volume: 0.4 });
   return true;
@@ -32,10 +42,14 @@ export function startReload(a) {
   if (d.shellReload) {
     a.reloadingShells = true;
     a.reloadT = d.reload + 0.25; // first shell includes the lift
-  } else a.reloadT = d.reload;
+  } else {
+    // an empty gun also needs its action cycled
+    a.reloadDur = d.reload * (w.ammo === 0 ? 1.22 : 1);
+    a.reloadT = a.reloadDur;
+  }
   emit(a, 'reload');
-  if (a.isPlayer) Audio.play('mag_out', { volume: 0.5, delay: 0.15 });
-  else Audio.play('mag_out', { pos: a.pos, volume: 0.4, maxDist: 25 });
+  // the player's own reload sounds are cued by the view model's animation
+  if (!a.isPlayer) Audio.play('mag_out', { pos: a.pos, volume: 0.4, maxDist: 25 });
   return true;
 }
 
@@ -82,7 +96,6 @@ export function updateWeapon(game, a, dt, input) {
           w.ammo += take; w.reserve -= take;
           if (game.infiniteReserve?.(a)) w.reserve = d.reserve;
           emit(a, 'reloadEnd');
-          if (a.isPlayer) Audio.play(d.cat === 'sniper' || d.cat === 'rifle' && d.bolt ? 'bolt' : 'mag_in', { volume: 0.55 });
         }
       }
       return;
@@ -90,6 +103,7 @@ export function updateWeapon(game, a, dt, input) {
   }
   if (input.reload) { startReload(a); return; }
   if (a.switchT > 0) return;
+  a.sprintOut = a.sprinting ? 0.17 : Math.max(0, (a.sprintOut || 0) - dt);     // time to bring the gun up after a sprint
 
   if (a.zombie) return zombieAttack(game, a, input);
 
@@ -124,12 +138,12 @@ export function updateWeapon(game, a, dt, input) {
   // ---------- zoom ----------
   if (input.fire2Pressed && d.zoom && a.boltT <= 0) {
     a.scope = (a.scope + 1) % (d.zoom.length + 1);
-    if (a.isPlayer) Audio.play('ui_click', { volume: 0.3 });
+    if (a.isPlayer) Audio.play('ads', { volume: 0.4 });
   }
 
   // ---------- guns ----------
   const wantFire = d.auto ? input.fire : input.firePressed;
-  if (!wantFire || a.fireT > 0 || a.boltT > 0) return;
+  if (!wantFire || a.fireT > 0 || a.boltT > 0 || a.sprintOut > 0) return;
   if (w.ammo <= 0) {
     if (input.firePressed) { if (a.isPlayer) Audio.play('dry', { volume: 0.5 }); a.fireT = 0.2; }
     if (!startReload(a) && w.reserve <= 0 && a.isPlayer && input.firePressed) {
@@ -145,14 +159,14 @@ export function updateWeapon(game, a, dt, input) {
   const res = fireGun(game, a, muzzle);
   // recoil
   a.burst++;
-  const climb = d.recoilV * (a.burst < 4 ? 1 : 1.15) * (a.crouch > 0.5 ? 0.8 : 1) * (a.isPlayer ? 1 : 0.6);
-  a.recoil = Math.min(a.recoil + climb, d.cat === 'sniper' ? 12 : 9 + d.recoilV * 2);
-  const side = a.burst > 6 ? Math.sin(a.burst * 0.55) * 1.4 : (Math.random() - 0.5);
-  a.recoilYaw += side * d.recoilH * (a.isPlayer ? 1 : 0.6);
+  const [climb, side] = recoilStep(d, a.burst);
+  const steady = (a.crouch > 0.5 ? 0.8 : 1) * (a.isPlayer ? 1 - 0.22 * (a.ads || 0) : 0.6);
+  a.recoil = Math.min(a.recoil + climb * steady, d.cat === 'sniper' ? 12 : 9 + d.recoilV * 2);
+  a.recoilYaw += side * steady;
   a.spreadAdd = Math.min(a.spreadAdd + (d.cat === 'rifle' || d.cat === 'mg' ? 0.25 : d.cat === 'smg' ? 0.12 : 0.6), 3);
   emit(a, 'fire');
   Audio.shot(d.sound, a.eye, a.isPlayer);
-  if (d.cat !== 'melee') game.fx.muzzle(muzzle, a.aimDir(new THREE.Vector3()), d.sound === 'm4s' ? 0.35 : d.cat === 'sniper' ? 1.4 : 1);
+  if (d.cat !== 'melee') game.fx.muzzle(muzzle, a.aimDir(new THREE.Vector3()), d.sound === 'm4s' ? 0.35 : d.cat === 'sniper' ? 1.4 : 1, a.isPlayer);
   game.onShot?.(a, res);
   if (d.bolt) {
     a.rezoom = a.scope; a.scope = 0; a.boltT = 1.25;
